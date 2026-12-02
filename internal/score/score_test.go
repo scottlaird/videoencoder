@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -91,6 +92,10 @@ type fakeCVVDP struct {
 	// needCC fails runs without --ffmpeg-cc, as cvvdp does for a
 	// pixel format its GPU color conversion can't handle.
 	needCC bool
+	// rates are the frame rates of tests, by content, that differ from
+	// the reference's 60000/1001; cvvdp refuses them unless
+	// --temp-resample is at least the higher rate.
+	rates map[string]float64
 }
 
 func (f *fakeCVVDP) Run(_ context.Context, argv []string) ([]byte, error) {
@@ -106,11 +111,24 @@ func (f *fakeCVVDP) Run(_ context.Context, argv []string) ([]byte, error) {
 	res := argv[slices.Index(argv, "--result")+1]
 	ref := argv[slices.Index(argv, "--ref")+1]
 	tests := argv[slices.Index(argv, "--test")+1:]
+	refFPS := 60000.0 / 1001
+	resample := -1.0
+	if i := slices.Index(argv, "--temp-resample"); i >= 0 {
+		resample, _ = strconv.ParseFloat(argv[i+1], 64)
+	}
 	out := "test, reference, cvvdp\n"
 	for _, t := range tests {
 		data, err := os.ReadFile(t)
 		if err != nil {
 			return nil, err
+		}
+		if fps, ok := f.rates[string(data)]; ok {
+			if resample < 0 {
+				return nil, fmt.Errorf("cvvdp: Test and reference videos have different frame rates: test is %v fps, reference is %v fps. Pass `--temp-resample` to resample to a common frame rate.", fps, refFPS)
+			}
+			if fps > resample {
+				return nil, fmt.Errorf("cvvdp: Maximum resample fps (%v) is smaller than the fps of the test (%v) or reference video (%v). Increase maximum resample fps, e.g, by passing `--temp-resample %v`", resample, fps, refFPS, fps)
+			}
 		}
 		out += fmt.Sprintf("%s, %s, %v\n", t, ref, 10-float64(len(data))/10)
 	}
@@ -283,6 +301,58 @@ func TestRunRetriesWithFFmpegCC(t *testing.T) {
 	}
 	if len(ex.runs) != 2 || !slices.Contains(ex.runs[1], "--ffmpeg-cc") {
 		t.Errorf("runs = %q, want one without --ffmpeg-cc, then one with it", ex.runs)
+	}
+}
+
+func TestRunResamplesNearlyEqualRates(t *testing.T) {
+	// Two encodes in Matroska, each a little off 60000/1001, and one
+	// whose rate matches; cvvdp scores them in one run, so the first
+	// complaint fails all three until --temp-resample covers both.
+	a := &queue{
+		rows: []benchweb.ResultRow{
+			row("a.mp4", "000000000000000a", "x", 20, "mp4", 1080),
+			row("a.mp4", "000000000000000a", "y", 20, "mkv", 1080),
+			row("a.mp4", "000000000000000a", "z", 20, "ogg", 1080),
+		},
+		encodes: map[string]string{shaOf("mp4"): "mp4", shaOf("mkv"): "mkv", shaOf("ogg"): "ogg"},
+		samples: map[string]string{"000000000000000a": "sample"},
+		fetches: map[string]int{},
+	}
+	s := httptest.NewServer(a.handler())
+	defer s.Close()
+	job := writeJob(t, t.TempDir(), "j.yaml", "hosts: ["+s.URL+"]\nscorers: [{metric: cvvdp, display: standard_fhd}]\n")
+	ex := &fakeCVVDP{rates: map[string]float64{"mkv": 59.94006309148265, "ogg": 59.940065}}
+	r := newRunner(t, ex, job)
+	if err := r.Run(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(r.Log.Rows()); got != 3 || r.Snapshot().Failed != 0 {
+		t.Fatalf("%d scores, %d failed; want all three scored", got, r.Snapshot().Failed)
+	}
+	last := ex.runs[len(ex.runs)-1]
+	i := slices.Index(last, "--temp-resample")
+	if i < 0 || last[i+1] != "59.940065" {
+		t.Errorf("last run = %q, want --temp-resample 59.940065", last)
+	}
+}
+
+func TestNearRates(t *testing.T) {
+	for _, c := range []struct {
+		msg  string
+		want float64
+		ok   bool
+	}{
+		{"cvvdp: Test and reference videos have different frame rates: test is 59.94006309148265 fps, reference is 59.94005994005994 fps. Pass `--temp-resample` to resample to a common frame rate.", 59.94006309148265, true},
+		{"cvvdp: Test and reference videos have different frame rates: test is 59.94005994005994 fps, reference is 59.94006309148265 fps.", 59.94006309148265, true},
+		{"cvvdp: Maximum resample fps (59.94006309148265) is smaller than the fps of the test (59.940065) or reference video (59.94005994005994).", 59.940065, true},
+		{"cvvdp: Test and reference videos have different frame rates: test is 29.97002997002997 fps, reference is 59.94005994005994 fps.", 0, false},
+		{"cvvdp: Test and reference videos have different frame rates: test is 25.0 fps, reference is 24.0 fps.", 0, false},
+		{"cvvdp: GPU-accelerated decoding cannot handle chroma subsampling j42.", 0, false},
+	} {
+		got, ok := nearRates(c.msg)
+		if got != c.want || ok != c.ok {
+			t.Errorf("nearRates(%q) = %v, %v; want %v, %v", c.msg, got, ok, c.want, c.ok)
+		}
 	}
 }
 

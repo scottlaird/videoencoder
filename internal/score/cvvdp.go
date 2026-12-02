@@ -8,9 +8,11 @@ import (
 	"encoding/hex"
 	"fmt"
 	"log/slog"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -126,14 +128,40 @@ func (c *CVVDP) Score(ctx context.Context, s *ScorerConfig, ref string, tests []
 	}
 	argv = append(argv, "--ref", ref, "--test")
 	argv = append(argv, tests...)
-	_, err = c.Exec.Run(ctx, argv)
-	if err != nil && strings.Contains(err.Error(), "--ffmpeg-cc") {
-		// Its GPU color conversion can't do some pixel formats, such as
-		// full-range yuvj420p, and it asks for ffmpeg's instead, which
-		// is slower.
-		slog.Info("Retrying with --ffmpeg-cc", "ref", ref, "err", err)
-		argv = slices.Insert(argv, 1, "--ffmpeg-cc")
+	// Each retry fixes one complaint: --ffmpeg-cc once, and a higher
+	// --temp-resample at most once per test.
+	resample := 0.0
+	for range 2 + len(tests) {
 		_, err = c.Exec.Run(ctx, argv)
+		if err == nil {
+			break
+		}
+		if strings.Contains(err.Error(), "--ffmpeg-cc") && !slices.Contains(argv, "--ffmpeg-cc") {
+			// Its GPU color conversion can't do some pixel formats, such
+			// as full-range yuvj420p, and it asks for ffmpeg's instead,
+			// which is slower.
+			slog.Info("Retrying with --ffmpeg-cc", "ref", ref, "err", err)
+			argv = slices.Insert(argv, 1, "--ffmpeg-cc")
+			continue
+		}
+		if fps, ok := nearRates(err.Error()); ok && fps > resample {
+			// Containers with millisecond timestamps, such as Matroska
+			// and Ogg, give 60000/1001 fps video a rate a few parts in
+			// 10^8 off, which cvvdp refuses to compare. Resampling both
+			// to the higher of the two rates maps every frame to itself
+			// (the frame index is floor((n+0.5)*rate/resample)), so
+			// the score is the one exactly matching rates would get.
+			slog.Info("Retrying with --temp-resample", "ref", ref, "fps", fps, "err", err)
+			v := strconv.FormatFloat(fps, 'g', -1, 64)
+			if i := slices.Index(argv, "--temp-resample"); i >= 0 {
+				argv[i+1] = v
+			} else {
+				argv = slices.Insert(argv, 1, "--temp-resample", v)
+			}
+			resample = fps
+			continue
+		}
+		break
 	}
 	if err != nil {
 		return nil, err
@@ -143,6 +171,33 @@ func (c *CVVDP) Score(ctx context.Context, s *ScorerConfig, ref string, tests []
 		return nil, err
 	}
 	return parseCVVDPResult(data, tests)
+}
+
+// cvvdp's complaints that a test's frame rate differs from the
+// reference's, without and with --temp-resample.
+var (
+	rateMismatch = regexp.MustCompile(`test is ([0-9.e+-]+) fps, reference is ([0-9.e+-]+) fps`)
+	resampleMax  = regexp.MustCompile(`fps of the test \(([0-9.e+-]+)\) or reference video \(([0-9.e+-]+)\)`)
+)
+
+// nearRates reports whether msg is cvvdp refusing a test whose frame
+// rate is within 0.01% of the reference's, and if so the higher of the
+// two. Rates further apart are real differences, which resampling
+// would hide.
+func nearRates(msg string) (float64, bool) {
+	m := rateMismatch.FindStringSubmatch(msg)
+	if m == nil {
+		m = resampleMax.FindStringSubmatch(msg)
+	}
+	if m == nil {
+		return 0, false
+	}
+	test, err1 := strconv.ParseFloat(m[1], 64)
+	ref, err2 := strconv.ParseFloat(m[2], 64)
+	if err1 != nil || err2 != nil || test <= 0 || ref <= 0 || math.Abs(test-ref) > 1e-4*ref {
+		return 0, false
+	}
+	return max(test, ref), true
 }
 
 // parseCVVDPResult reads cvvdp's --result file: a header, then
