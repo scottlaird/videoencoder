@@ -51,9 +51,11 @@ type Point struct {
 }
 
 // Interpolate estimates quality and bitrate at height from points (of
-// one encoder), linearly in log height, and log bitrate. Outside the
-// points it holds the nearest one's values rather than extrapolating.
-func Interpolate(points []Point, height uint64) (quality, bitrate float64) {
+// one encoder), linearly in log height, and log bitrate. Quality is
+// linear too, or log if logQuality is set, as it is for a setting
+// that's a bitrate. Outside the points it holds the nearest one's
+// values rather than extrapolating.
+func Interpolate(points []Point, height uint64, logQuality bool) (quality, bitrate float64) {
 	ps := slices.Clone(points)
 	slices.SortFunc(ps, func(a, b Point) int { return int(a.Height) - int(b.Height) })
 	switch {
@@ -69,7 +71,11 @@ func Interpolate(points []Point, height uint64) (quality, bitrate float64) {
 	a, b := ps[i], ps[i+1]
 	f := (math.Log2(float64(height)) - math.Log2(float64(a.Height))) /
 		(math.Log2(float64(b.Height)) - math.Log2(float64(a.Height)))
-	quality = a.Quality + f*(b.Quality-a.Quality)
+	if logQuality {
+		quality = math.Exp2(math.Log2(a.Quality) + f*(math.Log2(b.Quality)-math.Log2(a.Quality)))
+	} else {
+		quality = a.Quality + f*(b.Quality-a.Quality)
+	}
 	bitrate = math.Exp2(math.Log2(a.Bitrate) + f*(math.Log2(b.Bitrate)-math.Log2(a.Bitrate)))
 	return quality, bitrate
 }

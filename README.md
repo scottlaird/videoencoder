@@ -339,10 +339,42 @@ encoders:
 ```
 
 An encoder or preset can set every field itself, with no preset:
-`codec`, `quality_flag`, `quality`, `args`, `gop_args`, `extra_args`,
-`cap_bitrate` and `sdr_only`. For codecs videoencoder knows (x264,
-x265, SVT-AV1, libaom, rav1e, NVENC and VideoToolbox), `quality_flag`
-and `quality` default to the codec's usual flag and a typical value.
+`codec`, `quality_flag`, `quality`, `quality_scale`, `args`, `gop_args`,
+`extra_args`, `cap_bitrate` and `sdr_only`. For codecs videoencoder
+knows (x264, x265, SVT-AV1, libaom, rav1e, NVENC and VideoToolbox),
+`quality_flag` and `quality` default to the codec's usual flag and a
+typical value.
+
+`quality_scale` sets the range tune searches the quality setting over,
+replacing the codec's: `min`, `max`, `step`, `scale` (`linear` or
+`log`) and `higher_is_better`. It's needed for any other setting, such
+as `-b:v` for encoders that do better with VBR than with their
+constant-quality mode, like Intel's QSV encoders on some cards. A log
+scale steps by a ratio, so a `step` of 0.05 is about 5% a step.
+`linked` flags follow the setting, at the setting times their
+`factor`, in renders as well as in tune's trials:
+
+```yaml
+encoders:
+  h265:
+    codec: hevc_qsv
+    quality_flag: -b:v
+    quality: 3000000        # renditions' starting point, in bits per second
+    cap_bitrate: false      # -b:v is already the setting
+    args: [-preset, slower, -pix_fmt, p010le]
+    quality_scale:
+      min: 100000
+      max: 50000000
+      step: 0.05
+      scale: log
+      higher_is_better: true
+      linked:
+        - {flag: -maxrate, factor: 2}
+        - {flag: -bufsize, factor: 2}
+```
+
+Tune then finds each rendition's lowest bitrate on that scale that
+reaches its target, and interpolates the others in log bitrate.
 
 Pixel formats should be explicit, since encoders otherwise keep the
 source's, and 4:2:2 or 10-bit H.264 plays almost nowhere. Without

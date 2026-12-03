@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"slices"
+	"strconv"
 
 	"go.yaml.in/yaml/v4"
 )
@@ -87,7 +88,9 @@ func UpdateSidecar(path string, sources map[string]string, updates []RenditionUp
 	return os.Rename(tmp, path)
 }
 
-func formatQuality(q float64) string { return fmt.Sprintf("%g", q) }
+// formatQuality writes q without an exponent, so a bitrate setting
+// reads 3000000, not 3e+06.
+func formatQuality(q float64) string { return strconv.FormatFloat(q, 'f', -1, 64) }
 
 // child returns the mapping under key in m, creating it (or replacing a
 // null or scalar there) if needed.

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -209,8 +210,8 @@ func (tu *Tuner) Tune(ctx context.Context, r *config.Resolved, src string, vd pr
 			continue
 		}
 		_, hdrOut := forTone(t, hdr)
-		q, b := Interpolate(byEncoder[t.EncoderName], t.Height)
-		spec := qualitySpec(t.Encoder.Codec)
+		spec := qualitySpec(&t.Encoder)
+		q, b := Interpolate(byEncoder[t.EncoderName], t.Height, spec.Scale == "log")
 		results[i] = Result{
 			Rendition:    t.Name,
 			Quality:      spec.IndexToQuality(spec.QualityToIndex(q)),
@@ -508,15 +509,17 @@ func runLimited(ctx context.Context, jobs, n int, f func(ctx context.Context, i 
 	return ctx.Err()
 }
 
-// qualitySpec is the search range for an encoder: its bench defaults,
-// with fractional steps coarsened to 0.5, finer than a few seconds of
-// sample can resolve anyway.
-func qualitySpec(codec string) bench.Quality {
-	q, ok := bench.DefaultQuality(codec)
+// qualitySpec is the search range for an encoder: its quality_scale
+// and the codec's defaults (see config.Encoder.Scale), with linear
+// steps finer than 0.5 coarsened to 0.5, finer than a few seconds of
+// sample can resolve anyway. Log steps are kept, since they're set for
+// the purpose.
+func qualitySpec(e *config.Encoder) bench.Quality {
+	q, ok := bench.EncoderQuality(e)
 	if !ok {
-		q = bench.Quality{Min: 0, Max: 63, Step: 1, HigherIsBetter: new(bool)}
+		q = bench.Quality{Flag: e.QualityFlag, Min: 0, Max: 63, Step: 1, HigherIsBetter: new(bool)}
 	}
-	if q.Step < 0.5 {
+	if q.Scale != "log" && q.Step < 0.5 {
 		q.Step = 0.5
 	}
 	return q
@@ -534,11 +537,11 @@ func target(r *config.Resolved, t *plan.Target, hdr bool) float64 {
 // again, and new ones are recorded there.
 // qualityText shows quality as t's encoder takes it, like "crf 24.5".
 func qualityText(t *plan.Target, quality float64) string {
-	return fmt.Sprintf("%s %g", strings.TrimPrefix(t.Encoder.QualityFlag, "-"), quality)
+	return strings.TrimPrefix(t.Encoder.QualityFlag, "-") + " " + strconv.FormatFloat(quality, 'f', -1, 64)
 }
 
 func (tu *Tuner) search(ctx context.Context, log *slog.Logger, goal float64, t *plan.Target, clips []judging, toneMap bool, prefilter string, past *results, update func(detail string)) (Result, float64, error) {
-	spec := qualitySpec(t.Encoder.Codec)
+	spec := qualitySpec(&t.Encoder)
 	s := bench.NewSearch(spec.Steps(), spec.QualityToIndex(t.Quality))
 	// One step is worth less than a few seconds of sample can measure.
 	s.WithinStep = true
@@ -549,7 +552,7 @@ func (tu *Tuner) search(ctx context.Context, log *slog.Logger, goal float64, t *
 		return tr.Job(plan.Source{Label: "tune", Path: c.sample, ID: "sample"}, c.dir, toneMap)
 	}
 	for i := range clips {
-		clips[i].key.args = withoutQuality(trialJob(clips[i], 0).Args, t.Encoder.QualityFlag)
+		clips[i].key.args = withoutQuality(trialJob(clips[i], 0).Args, t.Encoder.QualityFlags())
 	}
 	// lookup returns the trial at q if every clip's is recorded.
 	lookup := func(q float64) (trial, []trial, bool) {
@@ -703,14 +706,17 @@ func (tu *Tuner) trial(ctx context.Context, job *ffmpeg.Job, c judging, prefilte
 	return trial{vmaf: m.VMAF, bitrate: float64(st.Size()) * 8 / seconds}, nil
 }
 
-// withoutQuality returns args with the value after the last flag
-// replaced by a placeholder, so trials at every quality share a key.
-func withoutQuality(args []string, flag string) []string {
+// withoutQuality returns args with the value after the last of each
+// of flags (the quality flag and any linked to it) replaced by a
+// placeholder, so trials at every quality share a key.
+func withoutQuality(args []string, flags []string) []string {
 	out := slices.Clone(args)
-	for i := len(out) - 2; i >= 0; i-- {
-		if out[i] == flag {
-			out[i+1] = "{quality}"
-			break
+	for _, flag := range flags {
+		for i := len(out) - 2; i >= 0; i-- {
+			if out[i] == flag {
+				out[i+1] = "{quality}"
+				break
+			}
 		}
 	}
 	return out

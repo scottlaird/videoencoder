@@ -224,7 +224,7 @@ func (t *Target) Job(src Source, outdir string, toneMap bool) *ffmpeg.Job {
 	if toneMap {
 		args = append(args, "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709")
 	}
-	args = append(args, t.Encoder.QualityFlag, strconv.FormatFloat(t.Quality, 'f', -1, 64))
+	args = append(args, t.Encoder.QualityArgs(t.Quality)...)
 	if t.Encoder.CapBitrate && t.Bitrate > 0 {
 		burst := fmt.Sprint(t.Bitrate * 3 / 2)
 		args = append(args, "-b:v", fmt.Sprint(t.Bitrate), "-maxrate", burst, "-bufsize", burst)

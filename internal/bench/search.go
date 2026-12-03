@@ -4,6 +4,8 @@ import (
 	"math"
 	"slices"
 	"strconv"
+
+	"github.com/scottlaird/videoencoder/internal/config"
 )
 
 // The search works on step indexes rather than quality values. Index 0
@@ -458,7 +460,7 @@ func (q Quality) logStep() float64 { return math.Log(q.Max/q.Min) / float64(q.st
 
 // minLogStep is the smallest log step, the finest that four significant
 // figures (see sigFigs) keep distinct.
-const minLogStep = 0.002
+const minLogStep = config.MinLogStep
 
 // sigFigs rounds v to four significant figures, so log settings read
 // like 63310000 rather than 63309876.54.

@@ -14,7 +14,8 @@ import (
 //   - An encoder naming a preset starts from a copy of that preset,
 //     with the encoder's own fields replacing the preset's.
 //   - An encoder of a known codec (see DefaultQualityScale) gets that
-//     codec's quality_flag and quality if it has none.
+//     codec's quality_flag if it has none, and its quality if it has
+//     none and its quality_flag is the codec's.
 //   - Renditions of an encoder some layer deleted with null are
 //     dropped too, unless a later layer defined the encoder again.
 //   - Renditions without a quality take their encoder's.
@@ -52,8 +53,13 @@ func expandEncoders(merged *yaml.Node, deleted map[string]bool) error {
 				continue
 			}
 			from := "default for " + codec.Value
-			if mappingValue(enc, "quality_flag") == nil {
+			flag := mappingValue(enc, "quality_flag")
+			if flag == nil {
 				setScalar(enc, "quality_flag", s.Flag, "!!str").LineComment = from
+			} else if flag.Value != s.Flag {
+				// Another setting, such as -b:v: the codec's typical
+				// quality means nothing on it.
+				continue
 			}
 			if mappingValue(enc, "quality") == nil {
 				setScalar(enc, "quality", formatQuality(s.Default), "!!float").LineComment = from

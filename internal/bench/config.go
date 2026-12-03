@@ -291,10 +291,7 @@ type Quality struct {
 
 // LinkedFlag is a flag whose value follows the quality setting (see
 // Quality.Linked).
-type LinkedFlag struct {
-	Flag   string  `yaml:"flag"`
-	Factor float64 `yaml:"factor"`
-}
+type LinkedFlag = config.LinkedFlag
 
 // argv is the setting v's flags: the quality flag, then any linked ones.
 func (q Quality) argv(v float64) []string {
@@ -315,6 +312,20 @@ func DefaultQuality(codec string) (Quality, bool) {
 		return Quality{}, false
 	}
 	return Quality{Flag: s.Flag, Min: s.Min, Max: s.Max, Step: s.Step, Seed: s.Default, HigherIsBetter: ptr(s.HigherIsBetter)}, true
+}
+
+// EncoderQuality returns the quality setting of a videoencoder encoder
+// as a search sees it (see config.Encoder.Scale), if its range is known.
+func EncoderQuality(e *config.Encoder) (Quality, bool) {
+	s, linked, ok := e.Scale()
+	if !ok {
+		return Quality{}, false
+	}
+	q := Quality{Flag: s.Flag, Min: s.Min, Max: s.Max, Step: s.Step, Seed: s.Default, HigherIsBetter: ptr(s.HigherIsBetter), Linked: linked}
+	if s.Log {
+		q.Scale = "log"
+	}
+	return q, true
 }
 
 // Encoder returns the ffmpeg video encoder named in the flagset's

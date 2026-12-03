@@ -59,12 +59,16 @@ func TestInterpolate(t *testing.T) {
 		{4320, 34, 8e6},
 	}
 	for _, tt := range tests {
-		q, b := Interpolate(points, tt.height)
+		q, b := Interpolate(points, tt.height, false)
 		if math.Abs(q-tt.quality) > 1e-9 || math.Abs(b-tt.bitrateWant)/tt.bitrateWant > 1e-3 {
 			t.Errorf("Interpolate(%d) = %v, %v; want %v, %v", tt.height, q, b, tt.quality, tt.bitrateWant)
 		}
 	}
-	if q, _ := Interpolate(nil, 720); !math.IsNaN(q) {
+	// A bitrate setting is interpolated like the bitrate.
+	if q, _ := Interpolate([]Point{{Height: 540, Quality: 1e6, Bitrate: 1e6}, {Height: 2160, Quality: 4e6, Bitrate: 4e6}}, 1080, true); math.Abs(q-2e6) > 1 {
+		t.Errorf("Interpolate(log quality) = %v, want 2e6", q)
+	}
+	if q, _ := Interpolate(nil, 720, false); !math.IsNaN(q) {
 		t.Errorf("Interpolate(no points) = %v, want NaN", q)
 	}
 }

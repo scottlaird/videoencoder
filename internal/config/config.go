@@ -185,6 +185,64 @@ type Encoder struct {
 	// sources, and from an HDR source (tone-mapped) only if the video
 	// has no SDR source.
 	SDROnly bool `yaml:"sdr_only"`
+	// QualityScale replaces the codec's default range for the quality
+	// setting (see DefaultQualityScale), and is needed for a setting
+	// videoencoder has no default for, such as -b:v for VBR.
+	QualityScale *EncoderQuality `yaml:"quality_scale"`
+}
+
+// EncoderQuality is the range of an encoder's quality setting, which
+// tune searches, and the flags whose values follow it. Zero fields take
+// the codec's defaults when quality_flag is the codec's usual one.
+type EncoderQuality struct {
+	Min  float64 `yaml:"min"`
+	Max  float64 `yaml:"max"`
+	Step float64 `yaml:"step"`
+	// Scale is how settings are spaced: "linear" (the default) steps by
+	// Step, and "log" multiplies by about e^Step, which suits settings
+	// that are bitrates, such as -b:v, where 0.05 is about 5% a step.
+	Scale string `yaml:"scale"`
+	// HigherIsBetter is true where a larger number is better quality,
+	// as it is for a bitrate.
+	HigherIsBetter *bool `yaml:"higher_is_better"`
+	// Linked flags are passed after the quality flag with the setting
+	// times their factor, rounded to a whole number, so VBR can cap
+	// -maxrate and -bufsize at a multiple of whatever -b:v it's given.
+	Linked []LinkedFlag `yaml:"linked"`
+}
+
+// LinkedFlag is a flag whose value follows the quality setting (see
+// EncoderQuality.Linked).
+type LinkedFlag struct {
+	Flag   string  `yaml:"flag"`
+	Factor float64 `yaml:"factor"`
+}
+
+// Scale returns e's quality scale and linked flags: quality_scale's
+// fields where set, and the codec's defaults for the rest if e uses the
+// codec's usual flag. ok is false if the range is still unknown.
+func (e *Encoder) Scale() (s QualityScale, linked []LinkedFlag, ok bool) {
+	s, known := DefaultQualityScale(e.Codec)
+	if !known || s.Flag != e.QualityFlag {
+		s = QualityScale{Flag: e.QualityFlag}
+	}
+	q := e.QualityScale
+	if q == nil {
+		return s, nil, s.Max > s.Min
+	}
+	if q.Min != 0 || q.Max != 0 {
+		s.Min, s.Max = q.Min, q.Max
+	}
+	if q.Step != 0 {
+		s.Step = q.Step
+	}
+	if q.Scale != "" {
+		s.Log = q.Scale == "log"
+	}
+	if q.HigherIsBetter != nil {
+		s.HigherIsBetter = *q.HigherIsBetter
+	}
+	return s, q.Linked, s.Max > s.Min && s.Step > 0
 }
 
 // Rendition is one output of the ladder.
@@ -353,6 +411,9 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("encoder %q: codec is required", name)
 		case e.QualityFlag == "":
 			return fmt.Errorf("encoder %q: quality_flag is required for codec %q", name, e.Codec)
+		}
+		if err := e.validateQuality(); err != nil {
+			return fmt.Errorf("encoder %q: %w", name, err)
 		}
 	}
 	if t := c.Thumbnails; t.Enabled && (t.Interval <= 0 || t.Height == 0 || t.Columns == 0 || t.Rows == 0) {
