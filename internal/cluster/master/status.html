@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>videoencoder cluster</title>
+<style>
+  :root { --bg: #fff; --fg: #1d1d1f; --muted: #6e6e73; --line: #e5e5ea; --ok: #1a7f37; --off: #b42318; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #161618; --fg: #f2f2f7; --muted: #98989f; --line: #2c2c2e; --ok: #4ac26b; --off: #ff6b5e; }
+  }
+  body { margin: 0; padding: 24px 16px; background: var(--bg); color: var(--fg);
+         font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+  main { max-width: 1100px; margin: 0 auto; }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  h2 { font-size: 15px; margin: 28px 0 8px; }
+  .meta { color: var(--muted); }
+  .scroll { overflow-x: auto; }
+  table { border-collapse: collapse; width: 100%; min-width: 640px; }
+  th, td { text-align: left; padding: 6px 10px 6px 0; border-bottom: 1px solid var(--line); white-space: nowrap; }
+  th { color: var(--muted); font-weight: 500; }
+  td.num { font-variant-numeric: tabular-nums; }
+  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; }
+  .on { background: var(--ok); } .off { background: var(--off); }
+  .empty { color: var(--muted); padding: 12px 0; }
+</style>
+</head>
+<body>
+<main>
+  <h1>videoencoder cluster</h1>
+  <div class="meta" id="meta">connecting…</div>
+  <h2>Workers</h2>
+  <div class="scroll"><table>
+    <thead><tr><th>Worker</th><th>State</th><th>Platform</th><th>CPUs</th><th>Memory</th><th>ffmpeg</th><th>Cost</th><th>Last seen</th></tr></thead>
+    <tbody id="workers"></tbody>
+  </table></div>
+  <div class="empty" id="none" hidden>No workers have connected since the master started.</div>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+function ago(t, now) {
+  const s = Math.max(0, Math.round((now - new Date(t)) / 1000));
+  if (s < 60) return s + " s ago";
+  if (s < 3600) return Math.round(s / 60) + " min ago";
+  return Math.round(s / 3600) + " h ago";
+}
+function cell(text, cls) {
+  const td = document.createElement("td");
+  td.textContent = text;
+  if (cls) td.className = cls;
+  return td;
+}
+function render(st) {
+  const now = new Date(st.now);
+  $("meta").textContent = "master " + st.version + " · updated " + now.toLocaleTimeString();
+  const body = $("workers");
+  body.replaceChildren();
+  const workers = st.workers || [];
+  $("none").hidden = workers.length > 0;
+  for (const w of workers) {
+    const f = w.facts || {};
+    const tr = document.createElement("tr");
+    const name = document.createElement("td");
+    const dot = document.createElement("span");
+    dot.className = "dot " + (w.connected ? "on" : "off");
+    name.append(dot, w.name);
+    tr.append(name,
+      cell(w.connected ? w.state : "disconnected"),
+      cell((f.os || "?") + "/" + (f.arch || "?")),
+      cell(f.cpus || "", "num"),
+      cell(f.memory_gb ? f.memory_gb + " GB" : "", "num"),
+      cell(f.ffmpeg || "none"),
+      cell(String(w.cost), "num"),
+      cell(ago(w.last_seen, now)));
+    body.append(tr);
+  }
+}
+function connect() {
+  const es = new EventSource("events");
+  es.onmessage = (e) => render(JSON.parse(e.data));
+  es.onerror = () => { $("meta").textContent = "disconnected; retrying…"; };
+}
+connect();
+</script>
+</body>
+</html>

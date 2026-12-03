@@ -1,0 +1,125 @@
+// Package api is the wire format between the master, its workers and
+// clients: JSON over HTTPS with mutual TLS. Paths under /v1/worker/
+// need a worker certificate; the others need a client's, except
+// /v1/renew, which any member may call for itself.
+package api
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"time"
+)
+
+// ProtocolHeader carries the protocol version on every request and
+// reply; a mismatch is refused with 426.
+const (
+	ProtocolHeader = "Videoencoder-Protocol"
+	Protocol       = "1"
+)
+
+// Paths.
+const (
+	PathHello   = "/v1/worker/hello"
+	PathLease   = "/v1/worker/lease"
+	PathRenew   = "/v1/renew"
+	PathWorkers = "/v1/workers"
+)
+
+// LeasePoll is how long the master holds a lease request open before
+// answering 204 when it has nothing to hand out.
+const LeasePoll = 30 * time.Second
+
+// Error is the body of every error reply.
+type Error struct {
+	Status     int    `json:"-"`
+	Code       string `json:"code"`
+	Message    string `json:"message"`
+	RetryAfter int    `json:"retry_after,omitempty"` // seconds
+}
+
+func (e *Error) Error() string {
+	return fmt.Sprintf("%s (%d %s)", e.Message, e.Status, e.Code)
+}
+
+// Retryable reports whether a request that failed with err may be
+// tried again: network errors and 503s are, other HTTP errors aren't.
+func Retryable(err error) bool {
+	var e *Error
+	if errors.As(err, &e) {
+		return e.Status == http.StatusServiceUnavailable
+	}
+	return err != nil
+}
+
+// Hello is what a worker sends on every (re)connect.
+type Hello struct {
+	Version string            `json:"version"` // of videoencoder
+	Facts   map[string]string `json:"facts"`   // os, arch, cpus, memory_gb, ffmpeg
+	// Leases are the leases it is still running, so a restarted master
+	// can adopt them.
+	Leases []string `json:"leases"`
+	// Cost is the cost factor from worker.yaml; 0 means 1.
+	Cost float64 `json:"cost,omitempty"`
+}
+
+// HelloReply is the master's answer to Hello.
+type HelloReply struct {
+	Adopt []string `json:"adopt"` // leases to keep running
+	Kill  []string `json:"kill"`  // leases to stop
+	// Heartbeat is how often to heartbeat running leases, in seconds.
+	Heartbeat int `json:"heartbeat"`
+}
+
+// LeaseRequest asks for work.
+type LeaseRequest struct {
+	// Free is what the worker can take on now, by resource name, such
+	// as {"threads": 32, "memory_gb": 48}.
+	Free map[string]float64 `json:"free"`
+}
+
+// RenewRequest asks for a new certificate for the caller's key.
+type RenewRequest struct {
+	Request string `json:"request"` // PEM certificate request
+}
+
+// RenewReply carries the new certificate.
+type RenewReply struct {
+	Cert string `json:"cert"` // PEM
+}
+
+// Worker is one worker as clients and the status page see it.
+type Worker struct {
+	Name      string            `json:"name"`
+	Version   string            `json:"version"`
+	Facts     map[string]string `json:"facts"`
+	Cost      float64           `json:"cost"`
+	Connected bool              `json:"connected"`
+	// LastSeen is when the worker last talked to the master.
+	LastSeen time.Time `json:"last_seen"`
+	// Since is when it last said hello.
+	Since time.Time `json:"since"`
+	State string    `json:"state"` // "ready", "paused" or "draining"
+}
+
+// WriteError writes e as the reply.
+func WriteError(w http.ResponseWriter, e *Error) {
+	if e.RetryAfter > 0 {
+		w.Header().Set("Retry-After", fmt.Sprint(e.RetryAfter))
+	}
+	WriteJSON(w, e.Status, e)
+}
+
+// WriteJSON writes v as the reply with status.
+func WriteJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set(ProtocolHeader, Protocol)
+	w.WriteHeader(status)
+	json.NewEncoder(w).Encode(v)
+}
+
+// Errorf makes an *Error.
+func Errorf(status int, code, format string, args ...any) *Error {
+	return &Error{Status: status, Code: code, Message: fmt.Sprintf(format, args...)}
+}

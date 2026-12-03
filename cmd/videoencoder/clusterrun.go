@@ -1,0 +1,259 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"os"
+	"path/filepath"
+	"runtime/debug"
+	"sync"
+	"text/tabwriter"
+	"time"
+
+	"github.com/scottlaird/videoencoder/internal/cluster/api"
+	"github.com/scottlaird/videoencoder/internal/cluster/conf"
+	"github.com/scottlaird/videoencoder/internal/cluster/enroll"
+	"github.com/scottlaird/videoencoder/internal/cluster/master"
+	"github.com/scottlaird/videoencoder/internal/cluster/pki"
+	"github.com/scottlaird/videoencoder/internal/cluster/worker"
+)
+
+// version is this build's VCS revision, or "dev".
+func version() string {
+	info, ok := debug.ReadBuildInfo()
+	if !ok {
+		return "dev"
+	}
+	rev, dirty := "", false
+	for _, s := range info.Settings {
+		switch s.Key {
+		case "vcs.revision":
+			rev = s.Value
+		case "vcs.modified":
+			dirty = s.Value == "true"
+		}
+	}
+	if rev == "" {
+		return "dev"
+	}
+	if len(rev) > 12 {
+		rev = rev[:12]
+	}
+	if dirty {
+		rev += "+"
+	}
+	return rev
+}
+
+// clusterFlags are the flags master, worker and the client commands
+// share.
+func clusterFlags(fs *flag.FlagSet) (dir, confDir *string) {
+	return fs.String("dir", pki.DefaultDir(), "cluster directory: keys and certificates"),
+		fs.String("conf", conf.Dir(), "directory for master.yaml, worker.yaml and client.yaml")
+}
+
+// runMaster runs "videoencoder master".
+func runMaster(ctx context.Context, args []string, stderr io.Writer) error {
+	fs := flag.NewFlagSet("videoencoder master", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	dir, confDir := clusterFlags(fs)
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	var mc conf.Master
+	if err := conf.Load(filepath.Join(*confDir, conf.MasterFile), &mc); err != nil {
+		return fmt.Errorf("%w (run videoencoder cluster init first)", err)
+	}
+	ca, err := pki.LoadCA(*dir)
+	if err != nil {
+		return err
+	}
+	reg, err := pki.LoadRegistry(filepath.Join(*dir, pki.RegistryFile))
+	if err != nil {
+		return err
+	}
+	keyPath, certPath := filepath.Join(*dir, pki.ServerKeyFile), filepath.Join(*dir, pki.ServerCert)
+	server, err := pki.NewKeypair(keyPath, certPath)
+	if err != nil {
+		return err
+	}
+	m := master.New(ca, reg, server, version())
+
+	listen := mc.Listen
+	if listen == "" {
+		listen = ":" + conf.DefaultPort
+	}
+	ln, err := master.Listen(listen)
+	if err != nil {
+		return err
+	}
+	g, ctx := newGroup(ctx)
+	slog.Info("Master listening", "api", listen, "address", mc.Address)
+	g.Go(func() error { return m.Serve(ctx, ln) })
+
+	statusAddr := ":8480"
+	if mc.Status.Listen != nil {
+		statusAddr = *mc.Status.Listen
+	}
+	if statusAddr != "" {
+		sln, err := master.Listen(statusAddr)
+		if err != nil {
+			return err
+		}
+		slog.Info("Status page listening", "addr", statusAddr, "tls", mc.Status.TLS)
+		g.Go(func() error { return m.ServeStatus(ctx, sln, mc.Status.TLS) })
+	}
+	g.Go(func() error {
+		for {
+			if err := m.RenewOwn(keyPath, certPath); err != nil {
+				slog.Warn("Couldn't renew the master's certificate", "err", err)
+			}
+			if api.Sleep(ctx, 24*time.Hour) != nil {
+				return nil
+			}
+		}
+	})
+	return g.Wait()
+}
+
+// memberClient is a client for the master, as this host's member
+// certificate, with the master's address from file in confDir.
+func memberClient(dir, confDir, file string) (*api.Client, *pki.Keypair, error) {
+	var addr string
+	path := filepath.Join(confDir, file)
+	switch file {
+	case conf.WorkerFile:
+		var w conf.Worker
+		if err := conf.Load(path, &w); err != nil {
+			return nil, nil, err
+		}
+		addr = w.Master
+	default:
+		var c conf.Client
+		if err := conf.Load(path, &c); err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				return nil, nil, fmt.Errorf("no %s: this host isn't enrolled as a client (videoencoder cluster enroll --role client, on the master)", path)
+			}
+			return nil, nil, err
+		}
+		addr = c.Master
+	}
+	base, err := conf.MasterURL(addr)
+	if err != nil {
+		return nil, nil, fmt.Errorf("%s: %w", path, err)
+	}
+	own, err := pki.NewKeypair(filepath.Join(dir, pki.KeyFile), filepath.Join(dir, pki.CertFile))
+	if err != nil {
+		return nil, nil, err
+	}
+	ca, err := pki.LoadCert(filepath.Join(dir, pki.CACertFile))
+	if err != nil {
+		return nil, nil, err
+	}
+	return api.NewClient(base, pki.ClientConfig(own, ca)), own, nil
+}
+
+// runWorker runs "videoencoder worker".
+func runWorker(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+	fs := flag.NewFlagSet("videoencoder worker", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	dir, confDir := clusterFlags(fs)
+	check := fs.Bool("check", false, "print what this worker would report, and exit")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	facts := enroll.Facts()
+	if *check {
+		w := tabwriter.NewWriter(stdout, 0, 4, 2, ' ', 0)
+		for _, k := range []string{"hostname", "os", "arch", "cpus", "memory_gb", "ffmpeg"} {
+			fmt.Fprintf(w, "%s\t%s\n", k, facts[k])
+		}
+		return w.Flush()
+	}
+	var wc conf.Worker
+	if err := conf.Load(filepath.Join(*confDir, conf.WorkerFile), &wc); err != nil {
+		return fmt.Errorf("%w (enroll this host first: videoencoder cluster enroll, on the master)", err)
+	}
+	client, own, err := memberClient(*dir, *confDir, conf.WorkerFile)
+	if err != nil {
+		return err
+	}
+	w := &worker.Worker{Client: client, Own: own, Version: version(), Facts: facts, Cost: wc.Cost}
+	err = w.Run(ctx)
+	if errors.Is(err, context.Canceled) {
+		return nil
+	}
+	return err
+}
+
+// runWorkers runs "videoencoder workers": the list of workers, from the
+// master.
+func runWorkers(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+	fs := flag.NewFlagSet("videoencoder workers", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	dir, confDir := clusterFlags(fs)
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	client, _, err := memberClient(*dir, *confDir, conf.ClientFile)
+	if err != nil {
+		return err
+	}
+	var ws []api.Worker
+	if _, err := client.Do(ctx, http.MethodGet, api.PathWorkers, nil, &ws); err != nil {
+		return err
+	}
+	if len(ws) == 0 {
+		fmt.Fprintln(stdout, "No workers have connected since the master started.")
+		return nil
+	}
+	w := tabwriter.NewWriter(stdout, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(w, "WORKER\tSTATE\tCOST\tLAST SEEN\tHOST")
+	for _, wk := range ws {
+		state := wk.State
+		if !wk.Connected {
+			state = "disconnected"
+		}
+		fmt.Fprintf(w, "%s\t%s\t%g\t%s ago\t%s\n", wk.Name, state, wk.Cost, time.Since(wk.LastSeen).Round(time.Second), describeFacts(wk.Facts))
+	}
+	return w.Flush()
+}
+
+// group runs functions until the first fails, then cancels the rest:
+// errgroup's essentials, without the dependency.
+type group struct {
+	cancel context.CancelFunc
+	wg     sync.WaitGroup
+	once   sync.Once
+	err    error
+}
+
+func newGroup(ctx context.Context) (*group, context.Context) {
+	ctx, cancel := context.WithCancel(ctx)
+	return &group{cancel: cancel}, ctx
+}
+
+func (g *group) Go(f func() error) {
+	g.wg.Add(1)
+	go func() {
+		defer g.wg.Done()
+		if err := f(); err != nil {
+			g.once.Do(func() {
+				g.err = err
+				g.cancel()
+			})
+		}
+	}()
+}
+
+// Wait waits for every function, and returns the first error.
+func (g *group) Wait() error {
+	g.wg.Wait()
+	g.cancel()
+	return g.err
+}

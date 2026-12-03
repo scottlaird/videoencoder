@@ -279,7 +279,9 @@ func Facts() map[string]string {
 	}
 	if out, err := exec.Command("ffmpeg", "-hide_banner", "-version").Output(); err == nil {
 		first, _, _ := strings.Cut(string(out), "\n")
-		f["ffmpeg"] = strings.TrimSpace(strings.TrimPrefix(first, "ffmpeg version "))
+		if v := strings.Fields(strings.TrimPrefix(first, "ffmpeg version ")); len(v) > 0 {
+			f["ffmpeg"] = v[0]
+		}
 	}
 	return f
 }

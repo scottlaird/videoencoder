@@ -1,0 +1,296 @@
+// Package master is the cluster's master: the API workers and clients
+// call over mutual TLS, and the read-only status page. So far it knows
+// its workers and has no work to hand out.
+package master
+
+import (
+	"context"
+	"crypto"
+	"crypto/tls"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"maps"
+	"net"
+	"net/http"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/scottlaird/videoencoder/internal/cluster/api"
+	"github.com/scottlaird/videoencoder/internal/cluster/pki"
+)
+
+// Master serves the API.
+type Master struct {
+	CA       *pki.CA
+	Registry *pki.Registry
+	Server   *pki.Keypair // the master's own certificate and key
+	// Version is this build's version, shown on the status page.
+	Version string
+
+	// now and poll are replaced in tests.
+	now  func() time.Time
+	poll time.Duration // how long a lease request is held open
+
+	mu      sync.Mutex
+	workers map[string]*workerState
+}
+
+type workerState struct {
+	api.Worker
+	polling int // lease requests outstanding
+}
+
+// connectedWithin is how recently a worker must have talked to the
+// master to count as connected. It's longer than a lease poll.
+const connectedWithin = api.LeasePoll + 15*time.Second
+
+// New makes a master.
+func New(ca *pki.CA, registry *pki.Registry, server *pki.Keypair, version string) *Master {
+	return &Master{CA: ca, Registry: registry, Server: server, Version: version, now: time.Now, poll: api.LeasePoll, workers: map[string]*workerState{}}
+}
+
+// TLSConfig is the API listener's TLS config.
+func (m *Master) TLSConfig() *tls.Config {
+	return pki.ServerConfig(m.Server, m.CA.Cert, m.Registry, pki.RoleWorker, pki.RoleClient)
+}
+
+// Handler is the API.
+func (m *Master) Handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.Handle("POST "+api.PathHello, m.role(pki.RoleWorker, m.hello))
+	mux.Handle("POST "+api.PathLease, m.role(pki.RoleWorker, m.lease))
+	mux.Handle("POST "+api.PathRenew, m.role("", m.renew))
+	mux.Handle("GET "+api.PathWorkers, m.role(pki.RoleClient, m.listWorkers))
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		api.WriteError(w, api.Errorf(http.StatusNotFound, "not_found", "no such endpoint: %s %s", r.Method, r.URL.Path))
+	})
+	return mux
+}
+
+// handler is an API handler that knows who's calling.
+type handler func(w http.ResponseWriter, r *http.Request, id pki.Identity) *api.Error
+
+// role checks the protocol version and that the caller has role (any
+// member, if role is ""), then runs h.
+func (m *Master) role(role string, h handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if v := r.Header.Get(api.ProtocolHeader); v != api.Protocol {
+			api.WriteError(w, api.Errorf(http.StatusUpgradeRequired, "protocol",
+				"this master speaks protocol %s, the request %q; update videoencoder so they match", api.Protocol, v))
+			return
+		}
+		id, _, err := pki.PeerIdentity(r.TLS)
+		if err != nil {
+			api.WriteError(w, api.Errorf(http.StatusUnauthorized, "no_certificate", "%v", err))
+			return
+		}
+		if role != "" && id.Role != role {
+			api.WriteError(w, api.Errorf(http.StatusForbidden, "wrong_role", "%s needs a %s certificate, not %s", r.URL.Path, role, id))
+			return
+		}
+		if e := h(w, r, id); e != nil {
+			slog.Info("API request refused", "peer", id.String(), "path", r.URL.Path, "status", e.Status, "err", e.Message)
+			api.WriteError(w, e)
+		}
+	})
+}
+
+func decode(r *http.Request, v any) *api.Error {
+	dec := json.NewDecoder(http.MaxBytesReader(nil, r.Body, 1<<20))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil {
+		return api.Errorf(http.StatusBadRequest, "bad_request", "decoding body: %v", err)
+	}
+	return nil
+}
+
+func (m *Master) hello(w http.ResponseWriter, r *http.Request, id pki.Identity) *api.Error {
+	var h api.Hello
+	if e := decode(r, &h); e != nil {
+		return e
+	}
+	now := m.now()
+	m.mu.Lock()
+	wk := m.workers[id.Name]
+	if wk == nil {
+		wk = &workerState{Worker: api.Worker{Name: id.Name, State: "ready"}}
+		m.workers[id.Name] = wk
+	}
+	wk.Version, wk.Facts, wk.Cost = h.Version, h.Facts, h.Cost
+	if wk.Cost <= 0 {
+		wk.Cost = 1
+	}
+	wk.Since, wk.LastSeen = now, now
+	m.mu.Unlock()
+	slog.Info("Worker said hello", "worker", id.Name, "version", h.Version, "leases", len(h.Leases))
+	// There's no work yet, so any lease a worker still runs is one this
+	// master doesn't know: stop it.
+	api.WriteJSON(w, http.StatusOK, api.HelloReply{Adopt: []string{}, Kill: orEmpty(h.Leases), Heartbeat: 5})
+	return nil
+}
+
+func orEmpty(s []string) []string {
+	if s == nil {
+		return []string{}
+	}
+	return s
+}
+
+// lease holds the request open for api.LeasePoll and answers 204,
+// since there's no work to hand out yet. Held open, it also tells the
+// master the worker is alive.
+func (m *Master) lease(w http.ResponseWriter, r *http.Request, id pki.Identity) *api.Error {
+	var req api.LeaseRequest
+	if e := decode(r, &req); e != nil {
+		return e
+	}
+	m.mu.Lock()
+	wk := m.workers[id.Name]
+	if wk == nil {
+		m.mu.Unlock()
+		return api.Errorf(http.StatusConflict, "hello_first", "say hello before asking for work")
+	}
+	wk.LastSeen = m.now()
+	wk.polling++
+	m.mu.Unlock()
+	defer func() {
+		m.mu.Lock()
+		wk.polling--
+		wk.LastSeen = m.now()
+		m.mu.Unlock()
+	}()
+	t := time.NewTimer(m.poll)
+	defer t.Stop()
+	select {
+	case <-t.C:
+	case <-r.Context().Done():
+	}
+	w.Header().Set(api.ProtocolHeader, api.Protocol)
+	w.WriteHeader(http.StatusNoContent)
+	return nil
+}
+
+// renew signs a new certificate for the caller's identity, as its
+// current certificate names it, whatever the request says.
+func (m *Master) renew(w http.ResponseWriter, r *http.Request, id pki.Identity) *api.Error {
+	var req api.RenewRequest
+	if e := decode(r, &req); e != nil {
+		return e
+	}
+	csr, err := pki.ParseRequest([]byte(req.Request))
+	if err != nil {
+		return api.Errorf(http.StatusBadRequest, "bad_request", "%v", err)
+	}
+	var facts map[string]string
+	for _, rec := range m.Registry.Records() {
+		if rec.Role == id.Role && rec.Name == id.Name {
+			facts = rec.Facts
+		}
+	}
+	cert, err := m.CA.Sign(pki.Issue{ID: id, Public: csr.PublicKey}, m.now())
+	if err != nil {
+		return api.Errorf(http.StatusBadRequest, "bad_request", "%v", err)
+	}
+	if err := m.Registry.Add(cert, facts); err != nil {
+		return api.Errorf(http.StatusInternalServerError, "registry", "%v", err)
+	}
+	slog.Info("Renewed a certificate", "peer", id.String(), "serial", pki.SerialText(cert), "until", cert.NotAfter)
+	api.WriteJSON(w, http.StatusOK, api.RenewReply{Cert: string(pki.EncodeCert(cert))})
+	return nil
+}
+
+func (m *Master) listWorkers(w http.ResponseWriter, r *http.Request, id pki.Identity) *api.Error {
+	api.WriteJSON(w, http.StatusOK, m.Workers())
+	return nil
+}
+
+// Workers is every worker that has said hello since the master
+// started, by name.
+func (m *Master) Workers() []api.Worker {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	now := m.now()
+	var out []api.Worker
+	for _, name := range slices.Sorted(maps.Keys(m.workers)) {
+		wk := m.workers[name]
+		w := wk.Worker
+		w.Connected = wk.polling > 0 || now.Sub(wk.LastSeen) < connectedWithin
+		out = append(out, w)
+	}
+	return out
+}
+
+// RenewOwn re-issues the master's server certificate, for the same
+// addresses, when it's two thirds through its life. It's called at
+// startup and then daily.
+func (m *Master) RenewOwn(keyPath, certPath string) error {
+	leaf, err := m.Server.Leaf()
+	if err != nil {
+		return err
+	}
+	if !pki.RenewDue(leaf, m.now()) {
+		return nil
+	}
+	c, err := m.Server.Certificate()
+	if err != nil {
+		return err
+	}
+	signer, ok := c.PrivateKey.(crypto.Signer)
+	if !ok {
+		return errors.New("master key has no public key")
+	}
+	cert, err := m.CA.Sign(pki.Issue{ID: pki.Identity{Role: pki.RoleMaster}, Public: signer.Public(), DNS: leaf.DNSNames, IPs: leaf.IPAddresses}, m.now())
+	if err != nil {
+		return err
+	}
+	if err := m.Registry.Add(cert, nil); err != nil {
+		return err
+	}
+	if err := pki.WriteFile(certPath, pki.EncodeCert(cert), 0o644); err != nil {
+		return err
+	}
+	slog.Info("Renewed the master's certificate", "until", cert.NotAfter)
+	return nil
+}
+
+// Serve runs the API on ln until ctx is done.
+func (m *Master) Serve(ctx context.Context, ln net.Listener) error {
+	srv := &http.Server{
+		Handler:           m.Handler(),
+		TLSConfig:         m.TLSConfig(),
+		ReadHeaderTimeout: 10 * time.Second,
+		// Refused handshakes (a revoked worker, a stranger) are worth
+		// seeing in the log.
+		ErrorLog: slog.NewLogLogger(slog.Default().Handler(), slog.LevelInfo),
+	}
+	return serve(ctx, srv, tls.NewListener(ln, srv.TLSConfig))
+}
+
+func serve(ctx context.Context, srv *http.Server, ln net.Listener) error {
+	errc := make(chan error, 1)
+	go func() { errc <- srv.Serve(ln) }()
+	select {
+	case err := <-errc:
+		return err
+	case <-ctx.Done():
+		shut, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		srv.Shutdown(shut)
+		if err := <-errc; err != nil && !errors.Is(err, http.ErrServerClosed) {
+			return err
+		}
+		return nil
+	}
+}
+
+// Listen opens addr, explaining a busy port.
+func Listen(addr string) (net.Listener, error) {
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		return nil, fmt.Errorf("listening on %s: %w", addr, err)
+	}
+	return ln, nil
+}
