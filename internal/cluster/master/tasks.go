@@ -240,9 +240,11 @@ func (m *Master) complete(w http.ResponseWriter, r *http.Request, id pki.Identit
 		stale = ls.partials
 	}
 	m.mu.Unlock()
-	for _, p := range stale {
-		slog.Info("Discarding a duplicate attempt's output", "path", p)
-		os.RemoveAll(p)
+	if len(stale) > 0 {
+		slog.Info("Discarding the output of an attempt that's no longer wanted", "task", ls.task.label, "worker", id.Name, "files", len(stale))
+		for _, p := range stale {
+			os.RemoveAll(p)
+		}
 	}
 	api.WriteJSON(w, http.StatusOK, struct{}{})
 	return nil

@@ -49,6 +49,11 @@ type Master struct {
 	Listen string `yaml:"listen"`
 	// Status is the read-only status page.
 	Status Status `yaml:"status"`
+	// State is the goal directory, a path or a logical path. The
+	// default is the "state" root's goals/ if paths: maps one, so
+	// another host can take over as master, and otherwise
+	// ~/.local/state/videoencoder/goals.
+	State string `yaml:"state"`
 }
 
 // Status configures the read-only status page.

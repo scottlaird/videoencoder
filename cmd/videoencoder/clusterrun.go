@@ -53,6 +53,9 @@ func version() string {
 	return rev
 }
 
+// pkiDir is the default cluster directory.
+func pkiDir() string { return pki.DefaultDir() }
+
 // clusterFlags are the flags master, worker and the client commands
 // share.
 func clusterFlags(fs *flag.FlagSet) (dir, confDir *string) {
@@ -65,6 +68,7 @@ func runMaster(ctx context.Context, args []string, stderr io.Writer) error {
 	fs := flag.NewFlagSet("videoencoder master", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	dir, confDir := clusterFlags(fs)
+	takeOver := fs.Bool("take-over", false, "take the goal directory from another master that hasn't released it; only once that master is known to be down")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -86,7 +90,13 @@ func runMaster(ctx context.Context, args []string, stderr io.Writer) error {
 		return err
 	}
 	m := master.New(ca, reg, server, version())
-	if m.Paths, err = config.LoadPaths(config.DefaultGlobalPath()); err != nil {
+	globalPath := config.DefaultGlobalPath()
+	if m.Paths, err = config.LoadPaths(globalPath); err != nil {
+		return err
+	}
+	m.Exec, m.Check = goalExec(m, globalPath), goalCheck(globalPath)
+	gdir, err := goalDir(mc, m.Paths)
+	if err != nil {
 		return err
 	}
 
@@ -99,7 +109,11 @@ func runMaster(ctx context.Context, args []string, stderr io.Writer) error {
 		return err
 	}
 	g, ctx := newGroup(ctx)
-	slog.Info("Master listening", "api", listen, "address", mc.Address)
+	if err := m.LoadGoals(ctx, gdir, *takeOver); err != nil {
+		g.cancel()
+		return err
+	}
+	slog.Info("Master listening", "api", listen, "address", mc.Address, "goals", gdir)
 	g.Go(func() error { return m.Serve(ctx, ln) })
 
 	statusAddr := ":8480"
@@ -124,7 +138,9 @@ func runMaster(ctx context.Context, args []string, stderr io.Writer) error {
 			}
 		}
 	})
-	return g.Wait()
+	err = g.Wait()
+	m.ReleaseGoals()
+	return err
 }
 
 // memberClient is a client for the master, as this host's member

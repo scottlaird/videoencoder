@@ -684,8 +684,9 @@ and CORS headers that allow your site's origin and the `Range` header.
 
 videoencoder is growing a mode where one host, the master, hands encodes
 to several workers sharing storage. So far there's enrollment, a master
-that workers connect to, status, and the machinery for running ffmpeg on
-workers; nothing submits work to it yet.
+that workers connect to, renders submitted as goals, and status.
+Scheduling is first come, first served, one task per worker; tuning
+still runs locally.
 
 ```
 videoencoder cluster init --addr scottdesk.internal,10.0.0.72   # on the master, once
@@ -712,6 +713,39 @@ videoencoder worker                 # on each worker; usually a service
 videoencoder worker --check         # what this worker would report
 videoencoder workers                # on a client: the master's view of its workers
 ```
+
+On a host with `client.yaml` (including the master, which `init`
+enrolls as a client), rendering goes to the cluster:
+
+```
+videoencoder encode 2026/20261101-foo    # or with no command, as before
+videoencoder status                      # every goal, newest first
+videoencoder status 20261203-175325-9af0 # one goal's videos and tasks
+videoencoder watch                       # follow the newest live goal
+videoencoder cancel 20261203-175325-9af0
+videoencoder --local 2026/20261101-foo   # render here instead
+```
+
+`encode` turns its paths into logical paths with this host's `paths:`,
+so they must be under a mapped root, and submits them to the master as
+a goal. The master checks that the targets exist and their configs load
+before accepting it, then does exactly what a local render does, with
+ffmpeg sent to workers, then packages and publishes on the master. The
+client watches it in the terminal UI, or as log lines; Ctrl-C only
+detaches, and the goal keeps running. `--rebuild`, `--only`, `--to`,
+`--publish`, `--prune` and `--thumbnails` carry over; `--outdir` and
+`--streamdir` don't yet.
+
+Goals are files in the goal directory: `state:` in `master.yaml`, or
+`goals/` under the `state` logical root if `paths:` maps one (on the
+NAS, so another host can take over as master), or
+`~/.local/state/videoencoder/goals`. A goal still running when the
+master stops stays live and resumes when it starts again, rebuilding
+only what isn't done. `master.lock` in that directory keeps two masters
+off it: the running master rewrites it every 10 seconds, and another
+refuses to start while it's under a minute old, unless given
+`--take-over`. Finished goals are kept for a week.
+
 
 Workers never listen. Each dials the master, says hello, and keeps a
 request for work open, reconnecting with backoff if the master goes
@@ -746,8 +780,8 @@ The master also serves a read-only status page on port 8480 (in
 it off, and `tls: true` serves it over HTTPS). It needs no certificate,
 since it can't change anything: it's a separate listener with none of
 the API's handlers, answering only `GET /`, `/status.json` and
-`/events`. It shows the workers, the roots each maps, the tasks running
-and how far each has got, and how many are waiting. With `tls: true` it presents the master's ML-DSA
+`/events`. It shows the goals, the workers, the roots each maps, the
+tasks running and how far each has got, and how many are waiting. With `tls: true` it presents the master's ML-DSA
 certificate from the cluster's private CA, which browsers won't trust,
 and most can't verify at all yet; plain HTTP is the default for that
 reason.
