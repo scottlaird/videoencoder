@@ -2,6 +2,9 @@ package api
 
 import (
 	"cmp"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"regexp"
@@ -16,13 +19,18 @@ import (
 // {id}/fail.
 const PathLeases = "/v1/worker/leases/"
 
-// LeaseTTL is how long a lease lasts without a heartbeat. A worker
-// that can't heartbeat for this long stops the task, since by then the
-// master has given it to someone else.
+// LeaseTTL is how long a lease lasts without a heartbeat, before the
+// master gives the task to another worker.
 const LeaseTTL = 60 * time.Second
 
 // HeartbeatEvery is how often a worker heartbeats each lease.
 const HeartbeatEvery = 5 * time.Second
+
+// MasterWait is how long a worker carries on with a task while it
+// can't reach the master, so the task survives a master restart. A
+// partitioned worker may run a task the master has given to another
+// in the meantime; whichever finishes first wins.
+const MasterWait = 10 * time.Minute
 
 // Task is one tool invocation for a worker to run. Its arguments name
 // files by logical root, as {{root:NAME}}, which the worker replaces
@@ -77,9 +85,24 @@ func (t *Task) Roots() []string {
 // Lease is a task handed to one worker. ID names this attempt: it's
 // in the partial file names, so two attempts never share a file.
 type Lease struct {
-	ID    string `json:"id"`
+	ID string `json:"id"`
+	// Key identifies the task by what it does, so a restarted master
+	// can match a lease it never issued to the task it wants.
+	Key   string `json:"key"`
 	Label string `json:"label"` // for people: "20261101-foo sdr/av1-1080 +3"
 	Task  Task   `json:"task"`
+}
+
+// Key is a digest of what t does, before its attempt is filled in.
+func (t *Task) Key() string {
+	h := sha256.New()
+	enc := json.NewEncoder(h)
+	enc.Encode(t.Tool)
+	enc.Encode(t.Args)
+	enc.Encode(t.Inputs)
+	enc.Encode(t.Dirs)
+	enc.Encode(t.Partials)
+	return hex.EncodeToString(h.Sum(nil))[:24]
 }
 
 // Heartbeat reports a running lease's progress.
@@ -111,7 +134,7 @@ const (
 	FailTask      = "task"      // the tool failed; retry elsewhere, then give up
 	FailInput     = "input"     // an input is missing or changed: a bad mount
 	FailCancelled = "cancelled" // stopped because the master said cancel
-	FailLost      = "lost"      // stopped because heartbeats failed for LeaseTTL
+	FailLost      = "lost"      // stopped after MasterWait without the master
 )
 
 // Fail reports a lease that failed.

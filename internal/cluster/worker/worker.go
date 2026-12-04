@@ -17,6 +17,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/scottlaird/videoencoder/internal/cluster/api"
@@ -47,6 +48,25 @@ type Worker struct {
 	RenewEvery time.Duration
 	// Backoff is how long to wait between failed attempts.
 	Backoff api.Backoff
+	// MasterWait is how long a running task carries on without the
+	// master; default api.MasterWait.
+	MasterWait time.Duration
+
+	mu      sync.Mutex
+	held    map[string]*held // leases running, or reporting their result
+	rehello chan struct{}    // asks the session to say hello again
+}
+
+// errRehello ends a session so the next starts at once with a hello:
+// the master has forgotten this worker, as after a restart.
+var errRehello = errors.New("the master doesn't know this worker; saying hello again")
+
+// askRehello asks the session to say hello again, if it isn't already.
+func (w *Worker) askRehello() {
+	select {
+	case w.rehello <- struct{}{}:
+	default:
+	}
 }
 
 // Run talks to the master until ctx is done. It returns only for
@@ -56,11 +76,20 @@ func (w *Worker) Run(ctx context.Context) error {
 	if w.Backoff.Min == 0 {
 		w.Backoff = api.Backoff{Min: time.Second, Max: 30 * time.Second}
 	}
+	w.mu.Lock()
+	w.held = map[string]*held{}
+	w.rehello = make(chan struct{}, 1)
+	w.mu.Unlock()
 	go w.renewLoop(ctx)
+	defer w.waitHeld()
 	for ctx.Err() == nil {
 		err := w.session(ctx)
 		if ctx.Err() != nil {
 			break
+		}
+		if errors.Is(err, errRehello) {
+			slog.Info("The master doesn't know this worker, as after a restart; saying hello again")
+			continue
 		}
 		if !api.Retryable(err) {
 			var e *api.Error
@@ -84,25 +113,87 @@ func (w *Worker) Run(ctx context.Context) error {
 	return ctx.Err()
 }
 
-// session says hello and then polls for leases until something fails.
+// session says hello, listing the leases still running so a restarted
+// master can adopt them, and then asks for work whenever nothing is
+// running, until something fails.
 func (w *Worker) session(ctx context.Context) error {
 	var reply api.HelloReply
-	hello := api.Hello{Version: w.Version, Facts: w.Facts, Leases: []string{}, Cost: w.Cost, Roots: slices.Sorted(maps.Keys(w.Paths))}
+	hello := api.Hello{Version: w.Version, Facts: w.Facts, Leases: w.heldLeases(), Cost: w.Cost, Roots: slices.Sorted(maps.Keys(w.Paths))}
 	if _, err := w.Client.Do(ctx, http.MethodPost, api.PathHello, hello, &reply); err != nil {
 		return err
 	}
-	slog.Info("Connected to the master", "master", w.Client.Base.String())
+	slog.Info("Connected to the master", "master", w.Client.Base.String(), "adopted", len(reply.Adopt), "killed", len(reply.Kill))
 	w.Backoff.Reset()
+	for _, id := range reply.Kill {
+		w.mu.Lock()
+		h := w.held[id]
+		w.mu.Unlock()
+		if h != nil {
+			slog.Info("The master doesn't want a task this worker is still running; stopping it", "lease", id, "task", h.lease.Label)
+			h.stop(api.HeartbeatLost)
+		}
+	}
+	// A hello asked for before this one is answered by it.
+	select {
+	case <-w.rehello:
+	default:
+	}
 	for {
+		if h := w.running(); h != nil {
+			select {
+			case <-h.done:
+			case <-w.rehello:
+				return errRehello
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+			continue
+		}
 		req := api.LeaseRequest{Free: map[string]float64{"threads": float64(runtime.NumCPU())}}
 		var l api.Lease
 		got, err := w.Client.Do(ctx, http.MethodPost, api.PathLease, req, &l)
+		var e *api.Error
+		if errors.As(err, &e) && e.Status == http.StatusConflict {
+			return errRehello
+		}
 		if err != nil {
 			return err
 		}
 		if got {
-			w.runLease(ctx, l)
+			w.start(ctx, l)
 		}
+	}
+}
+
+// running is a lease that's running or reporting, if any.
+func (w *Worker) running() *held {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for _, h := range w.held {
+		return h
+	}
+	return nil
+}
+
+// heldLeases lists the leases running or reporting, for hello.
+func (w *Worker) heldLeases() []api.HeldLease {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	out := []api.HeldLease{}
+	for _, h := range w.held {
+		out = append(out, api.HeldLease{ID: h.lease.ID, Key: h.lease.Key, Label: h.lease.Label, Partials: h.lease.Task.Partials, Started: h.started})
+	}
+	return out
+}
+
+// waitHeld waits for running leases to stop, at shutdown.
+func (w *Worker) waitHeld() {
+	for {
+		h := w.running()
+		if h == nil {
+			return
+		}
+		<-h.done
 	}
 }
 

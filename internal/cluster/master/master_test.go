@@ -27,6 +27,10 @@ type testCluster struct {
 	reg  *pki.Registry
 	m    *Master
 	base *url.URL
+
+	server *pki.Keypair
+	addr   string
+	stop   func() // stops the master's Serve
 }
 
 func (c *testCluster) issue(id pki.Identity, dns ...string) *pki.Keypair {
@@ -68,28 +72,60 @@ func newTestCluster(t *testing.T, configure ...func(*Master)) *testCluster {
 	if c.reg, err = pki.LoadRegistry(filepath.Join(c.dir, pki.RegistryFile)); err != nil {
 		t.Fatal(err)
 	}
-	server := c.issue(pki.Identity{Role: pki.RoleMaster}, "localhost")
-	c.m = New(c.ca, c.reg, server, "test")
-	c.m.poll = 200 * time.Millisecond
-	for _, f := range configure {
-		f(c.m)
+	c.server = c.issue(pki.Identity{Role: pki.RoleMaster}, "localhost")
+	c.start("127.0.0.1:0", configure...)
+	_, port, _ := net.SplitHostPort(c.addr)
+	c.base = &url.URL{Scheme: "https", Host: net.JoinHostPort("localhost", port)}
+	return c
+}
+
+// start runs a new master on addr.
+func (c *testCluster) start(addr string, configure ...func(*Master)) {
+	t := c.t
+	t.Helper()
+	m := New(c.ca, c.reg, c.server, "test")
+	m.poll = 200 * time.Millisecond
+	if c.m != nil {
+		m.Paths = c.m.Paths
 	}
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	for _, f := range configure {
+		f(m)
+	}
+	var ln net.Listener
+	var err error
+	for range 50 { // the old master's port may take a moment to free
+		if ln, err = net.Listen("tcp", addr); err == nil {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
+	c.m, c.addr = m, ln.Addr().String()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- c.m.Serve(ctx, ln) }()
-	t.Cleanup(func() {
+	go func() { done <- m.Serve(ctx, ln) }()
+	stopped := false
+	c.stop = func() {
+		if stopped {
+			return
+		}
+		stopped = true
 		cancel()
 		if err := <-done; err != nil {
 			t.Errorf("Serve() = %v", err)
 		}
-	})
-	_, port, _ := net.SplitHostPort(ln.Addr().String())
-	c.base = &url.URL{Scheme: "https", Host: net.JoinHostPort("localhost", port)}
-	return c
+	}
+	t.Cleanup(c.stop)
+}
+
+// restart stops the master and starts a new one, knowing nothing, on
+// the same port.
+func (c *testCluster) restart(configure ...func(*Master)) {
+	c.t.Helper()
+	c.stop()
+	c.start(c.addr, configure...)
 }
 
 func (c *testCluster) client(kp *pki.Keypair) *api.Client {
@@ -246,9 +282,10 @@ func TestStatusPage(t *testing.T) {
 }
 
 func TestRenewOwn(t *testing.T) {
-	c := newTestCluster(t)
+	c := newTestCluster(t, func(m *Master) {
+		m.now = func() time.Time { return time.Now().Add(80 * 24 * time.Hour) }
+	})
 	before, _ := c.m.Server.Leaf()
-	c.m.now = func() time.Time { return time.Now().Add(80 * 24 * time.Hour) }
 	time.Sleep(10 * time.Millisecond)
 	if err := c.m.RenewOwn(c.m.Server.KeyPath, c.m.Server.CertPath); err != nil {
 		t.Fatal(err)

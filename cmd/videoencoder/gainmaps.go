@@ -48,7 +48,7 @@ func buildGainMaps(ctx context.Context, d deps, b *built, rebuild string) error 
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}
-		force := forced(rebuild, &ffmpeg.Job{Slot: g.Slot})
+		force := d.forced(rebuild, &ffmpeg.Job{Slot: g.Slot})
 		reason := b.manifest.Explain(g.Slot, g.Key, g.SourceID(), exists)
 		if reason == state.UpToDate && !force {
 			slog.Debug("Up to date", "slot", g.Slot, "output", filepath.Base(g.Output))

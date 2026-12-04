@@ -57,14 +57,25 @@ func Retryable(err error) bool {
 type Hello struct {
 	Version string            `json:"version"` // of videoencoder
 	Facts   map[string]string `json:"facts"`   // os, arch, cpus, memory_gb, ffmpeg
-	// Leases are the leases it is still running, so a restarted master
-	// can adopt them.
-	Leases []string `json:"leases"`
+	// Leases are the leases it is still running, or reporting the
+	// result of, so a restarted master can adopt them.
+	Leases []HeldLease `json:"leases"`
 	// Cost is the cost factor from worker.yaml; 0 means 1.
 	Cost float64 `json:"cost,omitempty"`
 	// Roots are the logical roots the worker maps: the trees it can
 	// reach, and so gets tasks for.
 	Roots []string `json:"roots"`
+}
+
+// HeldLease is a lease a worker holds, as it tells the master in
+// hello: enough for a master that has never heard of it to adopt it.
+type HeldLease struct {
+	ID    string `json:"id"`
+	Key   string `json:"key"` // the task's key: what it does
+	Label string `json:"label"`
+	// Partials are what it writes, with the attempt already in them.
+	Partials []string  `json:"partials"`
+	Started  time.Time `json:"started"`
 }
 
 // HelloReply is the master's answer to Hello.

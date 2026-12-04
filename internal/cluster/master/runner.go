@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -46,6 +47,9 @@ func (r *Runner) RunProgress(ctx context.Context, argv []string, total time.Dura
 	spec, outs, err := r.task(argv[1:], total)
 	if err != nil {
 		return err
+	}
+	for _, o := range outs {
+		sweepPartials(filepath.Dir(o.final), time.Now().Add(-partialMaxAge))
 	}
 	var hb func(api.Heartbeat)
 	if progress != nil {
@@ -127,4 +131,29 @@ func label(outs []output) string {
 		s += fmt.Sprintf(" +%d", len(outs)-1)
 	}
 	return s
+}
+
+// partialMaxAge is how long a partial output goes unmodified before the
+// master takes it for the leftover of a worker that died: ffmpeg
+// writes to a running task's partials continually.
+const partialMaxAge = 24 * time.Hour
+
+// sweepPartials deletes partial outputs in dir last modified before
+// cutoff.
+func sweepPartials(dir string, cutoff time.Time) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		if !strings.Contains(e.Name(), ".partial-") {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil || !info.ModTime().Before(cutoff) {
+			continue
+		}
+		slog.Info("Removing an abandoned partial output", "path", filepath.Join(dir, e.Name()), "modified", info.ModTime())
+		os.RemoveAll(filepath.Join(dir, e.Name()))
+	}
 }
