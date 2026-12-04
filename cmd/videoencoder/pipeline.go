@@ -155,11 +155,6 @@ func renderPipeline(ctx context.Context, r *config.Resolved, d deps, p *config.P
 		}
 	}
 	decide(d, stages, o.rebuild)
-	for _, st := range stages {
-		if st.stage.Tune {
-			slog.Info("Renders don't tune yet; run videoencoder tune first", "video", r.Name, "stage", st.stage.Name)
-		}
-	}
 	publishing := o.publish && o.only == "" && len(r.Publish.To) > 0
 
 	// Report everything up front, so the whole job is visible.

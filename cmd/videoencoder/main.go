@@ -159,6 +159,9 @@ func absOrSame(p string) string {
 type deps struct {
 	runner ffmpeg.Runner
 	exec   bench.Executor // for measured commands: tune's encodes and scorings
+	// chains, if set, runs tune's references and trials, on a cluster's
+	// workers; otherwise they run here, with exec.
+	chains ffmpeg.ChainRunner
 	prober probe.Prober
 	stdout io.Writer
 	paths  config.Paths // this host's logical roots
@@ -282,6 +285,20 @@ func runOne(ctx context.Context, o options, d deps, it item) (err error) {
 	if p, staged, err := usesPipeline(r, o.pipeline); err != nil {
 		return err
 	} else if staged {
+		// Stages that tune first tune whatever isn't tuned for its
+		// encoder, and the render then uses what they found.
+		tuned, err := tuneStale(ctx, r, p, it.adHoc, d)
+		if err != nil {
+			return err
+		}
+		if tuned {
+			if r, err = it.loader.Load(it.video); err != nil {
+				return err
+			}
+			if p, _, err = usesPipeline(r, o.pipeline); err != nil {
+				return err
+			}
+		}
 		return renderPipeline(ctx, r, d, p, o)
 	}
 	// With --only the stream isn't updated, so there's nothing new to
@@ -827,6 +844,17 @@ func printPlan(ctx context.Context, r *config.Resolved, d deps, o options) error
 			fmt.Fprintf(w, ", after %s", st.stage.After)
 		}
 		fmt.Fprintln(w, "):")
+		if st.stage.Tune {
+			stale, err := staleTunes(st.r, st.stage)
+			if err != nil {
+				return err
+			}
+			if len(stale) == 0 {
+				fmt.Fprintln(w, "#   tune: every rendition is tuned for its encoder")
+			} else {
+				fmt.Fprintf(w, "#   tune first: %s; their encodes below are as they'd be untuned\n", strings.Join(stale, ", "))
+			}
+		}
 		for _, js := range st.b.perSource {
 			for _, j := range js {
 				dec := st.decisions[j]
@@ -936,7 +964,7 @@ func main() {
 	// a terminal UI when it can, and otherwise logs where it is in the
 	// run.
 	useTUI := o.mode != "plan" && (o.tui == "on" || (o.tui == "auto" && tui.Available(os.Stderr)))
-	if o.mode == "render" && usingCluster(o) {
+	if (o.mode == "render" || o.mode == "tune") && usingCluster(o) {
 		if err := submit(ctx, o, os.Stdout, os.Stderr, useTUI); err != nil {
 			fmt.Fprintln(os.Stderr, "videoencoder:", err)
 			os.Exit(1)

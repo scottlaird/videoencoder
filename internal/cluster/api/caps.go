@@ -9,7 +9,9 @@ import (
 // Caps is what a worker can run, as it reports in hello.
 type Caps struct {
 	// Encoders are the ffmpeg encoders it has: software ones as ffmpeg
-	// lists them, hardware ones only once a test encode works.
+	// lists them, hardware ones only once a test encode works. VMAF is
+	// listed too if its ffmpeg has the filter, which tune's scoring
+	// needs.
 	Encoders []string `json:"encoders"`
 	// Devices are its hardware encoders' devices.
 	Devices []Device `json:"devices"`
@@ -112,6 +114,10 @@ func (n Needs) CanRun(caps Caps) bool {
 	}
 	return true
 }
+
+// VMAF is listed among a worker's encoders when its ffmpeg has the
+// libvmaf filter.
+const VMAF = "libvmaf"
 
 // DevicePlaceholder in a task's arguments becomes the path of the
 // device the worker gives the task.

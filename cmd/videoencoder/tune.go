@@ -8,9 +8,12 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/scottlaird/videoencoder/internal/bench"
+	"github.com/scottlaird/videoencoder/internal/cluster/master"
 	"github.com/scottlaird/videoencoder/internal/config"
 	"github.com/scottlaird/videoencoder/internal/plan"
 	"github.com/scottlaird/videoencoder/internal/probe"
@@ -23,7 +26,8 @@ import (
 // config, or none named "default" when name is "", is tuned as it is.
 func tunePipeline(ctx context.Context, r *config.Resolved, name string, adHoc bool, d deps) error {
 	if _, ok := r.Pipelines[config.DefaultPipeline]; !ok && name == "" {
-		return tuneVideo(ctx, r, nil, adHoc, d)
+		_, err := tuneVideo(ctx, r, nil, adHoc, false, d)
+		return err
 	}
 	p, err := r.Pipeline(name)
 	if err != nil {
@@ -42,7 +46,7 @@ func tunePipeline(ctx context.Context, r *config.Resolved, name string, adHoc bo
 		if s.Profile != "" {
 			fmt.Fprintf(d.stdout, "# %s: stage %s, profile %s\n", r.Name, s.Name, s.Profile)
 		}
-		if err := tuneVideo(ctx, rp, s, adHoc, d); err != nil {
+		if _, err := tuneVideo(ctx, rp, s, adHoc, false, d); err != nil {
 			return fmt.Errorf("stage %s: %w", s.Name, err)
 		}
 	}
@@ -51,6 +55,68 @@ func tunePipeline(ctx context.Context, r *config.Resolved, name string, adHoc bo
 	}
 	return nil
 }
+
+// tuneStale tunes, for each stage of p that says tune: true, the
+// renditions that aren't tuned for their encoder under the stage's
+// profile, and reports whether it tuned any. In a cluster the stages
+// tune at once, each at its stage's priority.
+func tuneStale(ctx context.Context, r *config.Resolved, p *config.Pipeline, adHoc bool, d deps) (bool, error) {
+	var tuned atomic.Bool
+	var work []func() error
+	for i, s := range p.Stages {
+		if !s.Tune {
+			continue
+		}
+		work = append(work, func() error {
+			rp, err := r.WithProfile(s.Profile)
+			if err != nil {
+				return fmt.Errorf("stage %s: %w", s.Name, err)
+			}
+			n, err := tuneVideo(master.WithPriority(ctx, -i), rp, s, adHoc, true, d)
+			if n > 0 {
+				tuned.Store(true)
+			}
+			if err != nil {
+				return fmt.Errorf("stage %s: tuning: %w", s.Name, err)
+			}
+			return nil
+		})
+	}
+	err := d.runAll(work)
+	return tuned.Load(), err
+}
+
+// tunedFor reports whether rd's quality is tuned for t's encoder: for
+// its HDR encodes if hdr is set.
+func tunedFor(rd *config.Rendition, t *plan.Target, hdr bool) bool {
+	if rd == nil || rd.TunedFor != t.Encoder.Codec {
+		return false
+	}
+	return !hdr || rd.HDR != nil && rd.HDR.Quality != nil
+}
+
+// staleTunes says which of stage s's renditions in r a render would
+// tune first, like "av1-1080 (not tuned for libsvtav1)". It
+// looks only at SDR qualities: HDR ones depend on the sources.
+func staleTunes(r *config.Resolved, s *config.Stage) ([]string, error) {
+	ladder, err := plan.FromConfig(&r.Config)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, t := range ladder {
+		rd := r.Renditions[t.Name]
+		if !s.Matches(t.Name) || !rd.Tuned() || rd.Follows() != "" || t.Height > tune.MaxHeight || tunedFor(rd, t, false) {
+			continue
+		}
+		out = append(out, fmt.Sprintf("%s (not tuned for %s)", t.Name, t.Encoder.Codec))
+	}
+	return out, nil
+}
+
+// sidecarMu keeps stages that tune at once from writing a sidecar at
+// the same time.
+var sidecarMu sync.Mutex
 
 // tuneVideo searches for r's rendition qualities on a sample and writes
 // them into its sidecar. Bitrates are written for renditions whose
@@ -62,13 +128,20 @@ func tunePipeline(ctx context.Context, r *config.Resolved, name string, adHoc bo
 // tone-mapped as a render would make them.
 //
 // With a stage, only its renditions are tuned. Qualities are written
-// for r's profile, if it has one.
-func tuneVideo(ctx context.Context, r *config.Resolved, stage *config.Stage, adHoc bool, d deps) error {
+// for r's profile, if it has one. With stale, renditions already tuned
+// for their encoder are left alone, and progress names the stage's
+// tune tasks "<stage>:tune/...". It returns how many renditions it
+// tuned.
+func tuneVideo(ctx context.Context, r *config.Resolved, stage *config.Stage, adHoc, stale bool, d deps) (int, error) {
+	prefix := ""
+	if stale && stage != nil {
+		prefix = stage.Name + ":tune/"
+	}
 	var vds []probe.VideoData
 	for _, l := range r.SourceLabels() {
 		vd, err := d.prober.Probe(ctx, r.Sources[l])
 		if err != nil {
-			return err
+			return 0, err
 		}
 		vds = append(vds, vd)
 	}
@@ -77,7 +150,7 @@ func tuneVideo(ctx context.Context, r *config.Resolved, stage *config.Stage, adH
 
 	ladder, err := plan.FromConfig(&r.Config)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	type pass struct {
 		label   string
@@ -111,11 +184,13 @@ func tuneVideo(ctx context.Context, r *config.Resolved, stage *config.Stage, adH
 				skip = fmt.Sprintf("quality %-5g kept: tune: false", t.Quality)
 			case t.Height > tune.MaxHeight:
 				skip = fmt.Sprintf("quality %-5g kept: taller than %dp", t.Quality, tune.MaxHeight)
+			case stale && tunedFor(rd, t, isHDR && !t.Encoder.SDROnly):
+				continue // already tuned
 			default:
 				p.targets = append(p.targets, t)
 				continue
 			}
-			if !reported[t.Name] {
+			if !reported[t.Name] && !stale {
 				reported[t.Name] = true
 				fmt.Fprintf(d.stdout, "#   %-10s %s\n", t.Name, skip)
 				progress.SkipTask(ctx, r.Name, tune.TaskName(t, isHDR), strings.TrimSpace(strings.Join(strings.Fields(skip), " ")))
@@ -126,25 +201,32 @@ func tuneVideo(ctx context.Context, r *config.Resolved, stage *config.Stage, adH
 		}
 	}
 	if len(passes) == 0 {
-		return nil
+		return 0, nil
 	}
 
 	if err := os.MkdirAll(r.Outdir, 0o755); err != nil {
-		return err
+		return 0, err
 	}
 	work, err := os.MkdirTemp(r.Outdir, ".tune-")
 	if err != nil {
-		return err
+		return 0, err
 	}
 	defer os.RemoveAll(work)
 	version, err := bench.FFmpegVersion(ctx)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	tu := &tune.Tuner{
 		Exec: d.exec, Prober: d.prober, Threads: 4, Jobs: r.TuneJobs(),
 		Results:       filepath.Join(r.Outdir, tune.ResultsFile),
 		FFmpegVersion: version,
+		Chains:        d.chains,
+		TaskPrefix:    prefix,
+	}
+	if d.chains != nil {
+		// Every search at once: the cluster's queue decides how many
+		// trials run.
+		tu.Jobs = maxSearches
 	}
 
 	date := time.Now().Format(time.DateOnly)
@@ -156,7 +238,7 @@ func tuneVideo(ctx context.Context, r *config.Resolved, stage *config.Stage, adH
 		slog.Info("Tuning", "video", r.Name, "source", p.label, "renditions", len(p.targets), "jobs", tu.Jobs)
 		results, err := tu.Tune(ctx, r, r.Sources[p.label], p.vd, p.targets, pw)
 		if err != nil {
-			return err
+			return 0, err
 		}
 		var ranges []string
 		for _, tr := range r.Tune.Ranges {
@@ -200,9 +282,15 @@ func tuneVideo(ctx context.Context, r *config.Resolved, stage *config.Stage, adH
 		}
 	}
 	sidecar := filepath.Join(r.Dir, r.Name+config.SidecarSuffix)
-	if err := config.UpdateSidecar(sidecar, sources, updates); err != nil {
-		return err
+	sidecarMu.Lock()
+	err = config.UpdateSidecar(sidecar, sources, updates)
+	sidecarMu.Unlock()
+	if err != nil {
+		return 0, err
 	}
 	fmt.Fprintf(d.stdout, "# wrote %s\n", sidecar)
-	return nil
+	return len(updates), nil
 }
+
+// maxSearches is how many searches a cluster's tune runs at once.
+const maxSearches = 64

@@ -32,6 +32,9 @@ type GoalRequest struct {
 	// NoPublish skips publishing after rendering.
 	NoPublish bool `json:"no_publish,omitempty" yaml:"no_publish,omitempty"`
 	Prune     bool `json:"prune,omitempty" yaml:"prune,omitempty"`
+	// Tune tunes the videos, as videoencoder tune does, rather than
+	// rendering them.
+	Tune bool `json:"tune,omitempty" yaml:"tune,omitempty"`
 	// Overrides are config overrides, as the command line's --to and
 	// --thumbnails make them.
 	Overrides map[string]any `json:"overrides,omitempty" yaml:"overrides,omitempty"`

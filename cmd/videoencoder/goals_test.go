@@ -44,6 +44,17 @@ func TestGoalRequest(t *testing.T) {
 	if back.rebuild != o.rebuild || back.pipeline != "web" || !back.publish || back.paths[1] != "media:2026/bar" {
 		t.Errorf("goalOptions() = %+v", back)
 	}
+	if back.mode != "render" {
+		t.Errorf("goalOptions() mode = %q, want render", back.mode)
+	}
+	// A tune goal tunes.
+	o.mode = "tune"
+	if req, err = goalRequest(o); err != nil || !req.Tune {
+		t.Errorf("tune: request = %+v, %v", req, err)
+	}
+	if back := goalOptions(req, global); back.mode != "tune" {
+		t.Errorf("tune: goalOptions() mode = %q", back.mode)
+	}
 
 	for _, tt := range []struct {
 		o    options

@@ -59,6 +59,14 @@ type Tuner struct {
 	// FFmpegVersion is part of each trial's key: another ffmpeg build
 	// may encode differently.
 	FFmpegVersion string
+	// Chains, if set, runs the references and trials elsewhere, such as
+	// on a cluster's workers: each reference as one command, and each
+	// trial's encode and scoring together, so the encode stays where
+	// it's scored. The samples are still cut here, with Exec.
+	Chains ffmpeg.ChainRunner
+	// TaskPrefix goes before the names of the tasks it reports, to tell
+	// apart the tunes of a pipeline's stages.
+	TaskPrefix string
 
 	// refs are the references being made, by path, so that searches
 	// that share one make it once.
@@ -177,12 +185,12 @@ func (tu *Tuner) Tune(ctx context.Context, r *config.Resolved, src string, vd pr
 		if slices.ContainsFunc(anchors, func(a *anchor) bool { return a.t.Name == t.Name }) {
 			detail = "search"
 		}
-		progress.QueueTask(ctx, r.Name, TaskName(t, hdr), detail)
+		progress.QueueTask(ctx, r.Name, tu.TaskPrefix+TaskName(t, hdr), detail)
 	}
 
 	err = runLimited(ctx, tu.Jobs, len(anchors), func(ctx context.Context, n int) error {
 		a := anchors[n]
-		task := TaskName(targets[a.i], hdr)
+		task := tu.TaskPrefix + TaskName(targets[a.i], hdr)
 		progress.StartTask(ctx, r.Name, task, "")
 		update := func(detail string) { progress.UpdateTask(ctx, r.Name, task, detail) }
 		res, bitrate, err := tu.search(ctx, a.log, target(r, a.t, a.hdr), a.t, a.judged, a.toneMap, a.prefilter, past, update)
@@ -221,7 +229,7 @@ func (tu *Tuner) Tune(ctx context.Context, r *config.Resolved, src string, vd pr
 			Interpolated: true,
 			HDR:          hdrOut,
 		}
-		progress.FinishTask(ctx, r.Name, TaskName(t, hdr), fmt.Sprintf("%s · %s · interpolated",
+		progress.FinishTask(ctx, r.Name, tu.TaskPrefix+TaskName(t, hdr), fmt.Sprintf("%s · %s · interpolated",
 			qualityText(t, results[i].Quality), FormatBitrate(results[i].Bitrate)), nil)
 	}
 	return results, nil
@@ -459,6 +467,17 @@ func (tu *Tuner) writeReference(ctx context.Context, sample string, ref referenc
 		// convert to 16-bit RGB, which is lossless enough to score.
 		vf = plan.ToneMapSDR + "," + vf + ",format=gbrp16le"
 	}
+	if tu.Chains != nil {
+		_, err := tu.Chains.RunChain(ctx, &ffmpeg.Chain{
+			Label:   "tune reference " + filepath.Base(ref.path),
+			Cmds:    [][]string{ffmpegArgv("-i", sample, "-vf", vf, "-c:v", "ffv1", "-level", "3", ref.path)},
+			Outputs: []string{ref.path},
+		})
+		if err != nil {
+			return fmt.Errorf("making %dp reference: %w", ref.height, err)
+		}
+		return nil
+	}
 	partial := strings.TrimSuffix(ref.path, ".mkv") + ".partial.mkv"
 	if err := tu.ffmpeg(ctx, "-i", sample, "-vf", vf, "-c:v", "ffv1", "-level", "3", partial); err != nil {
 		os.Remove(partial)
@@ -690,6 +709,9 @@ func (tu *Tuner) trial(ctx context.Context, job *ffmpeg.Job, c judging, prefilte
 		encode = func(p bench.Progress) { report("encoding", p) }
 		score = func(p bench.Progress) { report("scoring", p) }
 	}
+	if tu.Chains != nil {
+		return tu.remoteTrial(ctx, args, out, c, prefilter, total, report)
+	}
 	if err := tu.ffmpegProgress(ctx, total, encode, append(args, out)...); err != nil {
 		return trial{}, err
 	}
@@ -722,6 +744,51 @@ func withoutQuality(args []string, flags []string) []string {
 	return out
 }
 
+// remoteTrial is trial, with the encode and the scoring run together
+// by tu.Chains. The encode goes to the chain's scratch directory, so it
+// stays on the machine that scores it; the scoring's logs come back.
+func (tu *Tuner) remoteTrial(ctx context.Context, args []string, out string, c judging, prefilter string, total time.Duration, report func(step string, p bench.Progress)) (trial, error) {
+	name := filepath.Base(out)
+	scratch := filepath.Join(c.dir, "scratch-"+strings.TrimSuffix(name, filepath.Ext(name)))
+	out = filepath.Join(scratch, name)
+	sc, err := bench.PrepareScore(out, c.ref.path, c.ref.width, c.ref.height, tu.Threads, c.dir, name, prefilter, c.ref.transfer, c.ref.model)
+	if err != nil {
+		return trial{}, err
+	}
+	defer sc.Close()
+	chain := &ffmpeg.Chain{
+		Label:   "tune trial " + name,
+		Cmds:    [][]string{ffmpegArgv(append(args, out)...), sc.Argv},
+		Scratch: scratch,
+		Outputs: sc.Outputs,
+		Sizes:   []string{out},
+		Total:   total,
+	}
+	if report != nil {
+		chain.Progress = func(step int, p ffmpeg.Progress) {
+			if step == 0 {
+				report("encoding", p)
+			} else {
+				report("scoring", ffmpeg.Progress{Elapsed: p.Elapsed})
+			}
+		}
+	}
+	sizes, err := tu.Chains.RunChain(ctx, chain)
+	if err != nil {
+		return trial{}, err
+	}
+	m, err := sc.Read()
+	if err != nil {
+		return trial{}, err
+	}
+	return trial{vmaf: m.VMAF, bitrate: float64(sizes[0]) * 8 / c.seconds}, nil
+}
+
+// ffmpegArgv is the ffmpeg command tune runs with args.
+func ffmpegArgv(args ...string) []string {
+	return slices.Concat([]string{"ffmpeg", "-hide_banner", "-loglevel", "error", "-nostats", "-y"}, args)
+}
+
 func (tu *Tuner) ffmpeg(ctx context.Context, args ...string) error {
 	return tu.ffmpegProgress(ctx, 0, nil, args...)
 }
@@ -729,7 +796,7 @@ func (tu *Tuner) ffmpeg(ctx context.Context, args ...string) error {
 // ffmpegProgress runs ffmpeg with args, an encode of input lasting
 // total, telling progress how far it has got if it's set and Exec can.
 func (tu *Tuner) ffmpegProgress(ctx context.Context, total time.Duration, progress func(bench.Progress), args ...string) error {
-	argv := slices.Concat([]string{"ffmpeg", "-hide_banner", "-loglevel", "error", "-nostats", "-y"}, args)
+	argv := ffmpegArgv(args...)
 	if enc, ok := tu.Exec.(bench.Encoder); ok && progress != nil {
 		_, err := enc.Encode(ctx, argv, total, progress)
 		return err

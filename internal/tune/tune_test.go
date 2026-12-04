@@ -19,6 +19,7 @@ import (
 
 	"github.com/scottlaird/videoencoder/internal/bench"
 	"github.com/scottlaird/videoencoder/internal/config"
+	"github.com/scottlaird/videoencoder/internal/ffmpeg"
 	"github.com/scottlaird/videoencoder/internal/plan"
 	"github.com/scottlaird/videoencoder/internal/probe"
 	"github.com/scottlaird/videoencoder/internal/progress"
@@ -792,6 +793,91 @@ func TestTuneProgress(t *testing.T) {
 	} {
 		if !slices.Contains(u.details, want) {
 			t.Errorf("updates %q don't include %q", u.details, want)
+		}
+	}
+}
+
+// fakeChains runs chains with a fake ffmpeg, recording them.
+type fakeChains struct {
+	f      *fakeFFmpeg
+	mu     sync.Mutex
+	chains []*ffmpeg.Chain
+}
+
+func (c *fakeChains) RunChain(ctx context.Context, ch *ffmpeg.Chain) ([]int64, error) {
+	c.mu.Lock()
+	c.chains = append(c.chains, ch)
+	c.mu.Unlock()
+	return ffmpeg.LocalChains{Runner: execRunner{c.f}}.RunChain(ctx, ch)
+}
+
+// execRunner is an ffmpeg.Runner that runs commands with an Executor.
+type execRunner struct{ e bench.Executor }
+
+func (r execRunner) Run(ctx context.Context, argv []string) error {
+	_, err := r.e.Exec(ctx, argv)
+	return err
+}
+
+// With Chains, each reference is one chain, and each trial's encode
+// and scoring is another, with the encode in the chain's scratch
+// directory; the results are what a local tune finds.
+func TestTuneChains(t *testing.T) {
+	av1 := config.Encoder{Codec: "libsvtav1", QualityFlag: "-crf", Args: []string{"-preset", "5"}}
+	targets := plan.Targets{
+		{Name: "av1-480", EncoderName: "av1", Encoder: av1, Width: 852, Height: 480, Quality: 28, HDRQuality: 28},
+		{Name: "av1-720", EncoderName: "av1", Encoder: av1, Width: 1280, Height: 720, Quality: 30, HDRQuality: 30},
+		{Name: "av1-1080", EncoderName: "av1", Encoder: av1, Width: 1920, Height: 1080, Quality: 31, HDRQuality: 31},
+	}
+	vd := probe.VideoData{Width: 3840, Height: 2160, ColorTransfer: "bt709"}
+	newFake := func() *fakeFFmpeg {
+		return &fakeFFmpeg{encodes: map[string]int{}, quality: map[string]float64{}, height: map[string]uint64{}}
+	}
+	src := source(t)
+	local, err := (&Tuner{Exec: newFake(), Prober: fakeProber{}, Threads: 1}).Tune(context.Background(), tuneConfig(), src, vd, targets, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := newFake()
+	chains := &fakeChains{f: f}
+	workdir := t.TempDir()
+	remote, err := (&Tuner{Exec: f, Prober: fakeProber{}, Threads: 1, Chains: chains}).Tune(context.Background(), tuneConfig(), src, vd, targets, workdir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range local {
+		l, r := local[i], remote[i]
+		if l.Quality != r.Quality || l.VMAF != r.VMAF || l.Bitrate != r.Bitrate || l.Interpolated != r.Interpolated {
+			t.Errorf("%s: with chains %+v, locally %+v", l.Rendition, r, l)
+		}
+	}
+	refs, trials := 0, 0
+	for _, ch := range chains.chains {
+		switch len(ch.Cmds) {
+		case 1:
+			refs++
+			if len(ch.Outputs) != 1 || !strings.HasPrefix(filepath.Base(ch.Outputs[0]), "ref-") {
+				t.Errorf("reference chain %s outputs %q", ch.Label, ch.Outputs)
+			}
+		case 2:
+			trials++
+			enc := ch.Cmds[0][len(ch.Cmds[0])-1]
+			if ch.Scratch == "" || filepath.Dir(enc) != ch.Scratch || !slices.Equal(ch.Sizes, []string{enc}) {
+				t.Errorf("trial chain %s encodes to %s, scratch %q, sizes %q", ch.Label, enc, ch.Scratch, ch.Sizes)
+			}
+			if ch.Cmds[1][slices.Index(ch.Cmds[1], "-i")+1] != enc {
+				t.Errorf("trial chain %s scores %q", ch.Label, ch.Cmds[1])
+			}
+		}
+	}
+	if refs != 2 || trials == 0 {
+		t.Errorf("%d reference chains and %d trial chains, want 2 references (the anchors') and some trials", refs, trials)
+	}
+	// Nothing is left of the trials but the results.
+	left, _ := filepath.Glob(filepath.Join(workdir, "range0", "*"))
+	for _, p := range left {
+		if b := filepath.Base(p); b != "sample.mkv" && !strings.HasPrefix(b, "ref-") {
+			t.Errorf("left behind: %s", b)
 		}
 	}
 }

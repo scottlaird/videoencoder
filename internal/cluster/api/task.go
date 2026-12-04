@@ -40,6 +40,13 @@ type Task struct {
 	// binary, so the master can't make a worker run anything else.
 	Tool string   `json:"tool"`
 	Args []string `json:"args"` // after the tool name
+	// Then are more commands of the same tool, each run once the one
+	// before it succeeds, on the same worker: a tune trial's encode and
+	// then its scoring, so the encode never leaves the worker.
+	Then [][]string `json:"then,omitempty"`
+	// Sizes are files whose sizes the worker reports when the task
+	// succeeds, measured after its last command, in Complete.Sizes.
+	Sizes []string `json:"sizes,omitempty"`
 	// Total is the input's duration, for progress; 0 if unknown.
 	Total time.Duration `json:"total,omitempty"`
 	// Inputs are checked before the tool starts, so a wrong mount or a
@@ -77,6 +84,14 @@ func (t *Task) Roots() []string {
 	for _, a := range t.Args {
 		scan(a)
 	}
+	for _, cmd := range t.Then {
+		for _, a := range cmd {
+			scan(a)
+		}
+	}
+	for _, s := range t.Sizes {
+		scan(s)
+	}
 	for _, in := range t.Inputs {
 		scan(in.Path)
 	}
@@ -109,11 +124,19 @@ func (t *Task) Key() string {
 	enc.Encode(t.Inputs)
 	enc.Encode(t.Dirs)
 	enc.Encode(t.Partials)
+	// Only when set, so the keys of single commands stay the same.
+	if len(t.Then) > 0 || len(t.Sizes) > 0 {
+		enc.Encode(t.Then)
+		enc.Encode(t.Sizes)
+	}
 	return hex.EncodeToString(h.Sum(nil))[:24]
 }
 
 // Heartbeat reports a running lease's progress.
 type Heartbeat struct {
+	// Step is which of the task's commands is running: 0 for Args, 1
+	// for Then[0], and so on. Encoded and Total are the first's.
+	Step    int           `json:"step,omitempty"`
 	Encoded time.Duration `json:"encoded"`
 	Total   time.Duration `json:"total"`
 	Elapsed time.Duration `json:"elapsed"`
@@ -134,6 +157,8 @@ type HeartbeatReply struct {
 // Complete reports a lease that finished.
 type Complete struct {
 	Elapsed time.Duration `json:"elapsed"`
+	// Sizes are the sizes of the task's Sizes, in order.
+	Sizes []int64 `json:"sizes,omitempty"`
 	Usage
 }
 
@@ -169,6 +194,12 @@ type Fail struct {
 // Attempt is the placeholder for a lease's attempt name in a task's
 // arguments and paths; the master replaces it when it leases the task.
 const Attempt = "{{attempt}}"
+
+// Scratch is the placeholder for a directory private to one attempt,
+// on the worker's own disk, which the worker makes before the task
+// starts and removes once it ends: for files that never need to leave
+// the worker, such as a tune trial's encode.
+const Scratch = "{{scratch}}"
 
 var rootToken = regexp.MustCompile(`\{\{root:([a-z][a-z0-9_-]*)\}\}`)
 

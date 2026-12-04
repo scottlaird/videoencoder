@@ -27,6 +27,9 @@ func TestDetect(t *testing.T) {
 		if slices.Contains(argv, "-encoders") {
 			return []byte(encodersOutput), nil
 		}
+		if slices.Contains(argv, "-filters") {
+			return []byte(" ... libvmaf           VV->V      Calculate the VMAF between two video streams.\n"), nil
+		}
 		enc := argv[slices.Index(argv, "-c:v")+1]
 		tested = append(tested, enc)
 		if enc == "h264_nvenc" {
@@ -42,7 +45,7 @@ func TestDetect(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"aac", "av1_qsv", "hevc_qsv", "libsvtav1", "libx264"}; !slices.Equal(encs, want) {
+	if want := []string{"aac", "av1_qsv", "hevc_qsv", "libsvtav1", "libx264", api.VMAF}; !slices.Equal(encs, want) {
 		t.Errorf("encoders = %v, want %v", encs, want)
 	}
 	if want := []string{"av1_qsv", "h264_nvenc", "hevc_qsv"}; !slices.Equal(tested, want) {
