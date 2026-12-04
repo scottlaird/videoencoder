@@ -36,12 +36,14 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
 	"go.yaml.in/yaml/v4"
 
 	"github.com/scottlaird/videoencoder/internal/bench"
+	"github.com/scottlaird/videoencoder/internal/cluster/master"
 	"github.com/scottlaird/videoencoder/internal/config"
 	"github.com/scottlaird/videoencoder/internal/ffmpeg"
 	"github.com/scottlaird/videoencoder/internal/pack"
@@ -160,6 +162,16 @@ type deps struct {
 	// rebuiltSince, if set, is when the run's --rebuild was first
 	// asked for; outputs written since then count as rebuilt.
 	rebuiltSince time.Time
+	// cluster, if set, is the master that runner sends tasks to. A
+	// video's encodes, audio and posters then run at once, on as many
+	// workers as are free, and big ladders are split into batches.
+	cluster splitter
+}
+
+// splitter divides a source's stale renditions into batches: a
+// *master.Master.
+type splitter interface {
+	Split(ctx context.Context, s master.Stage) [][]int
 }
 
 // item is one video to process, with the loader for its config.
@@ -512,34 +524,49 @@ func render(ctx context.Context, r *config.Resolved, d deps, rebuild, only strin
 		progress.QueueTask(ctx, r.Name, s, "")
 	}
 
+	var work []func() error
 	for i, batch := range batches {
-		details := make([]string, len(batch.Jobs))
-		for k, j := range batch.Jobs {
-			details[k] = fmt.Sprintf("%s · with %d others from %s", j.Reason, len(batch.Jobs)-1, b.sources[i].Label)
-			progress.StartTask(ctx, r.Name, j.Slot, details[k])
-		}
-		batch.Duration = b.vds[i].Duration
-		batch.Progress = encodeProgress(ctx, r.Name, b.sources[i].Label, batch.Jobs, details)
-		err := batch.Run(ctx, d.runner)
-		for _, j := range batch.Jobs {
-			progress.FinishTask(ctx, r.Name, j.Slot, j.Reason, err)
-		}
-		if err != nil {
-			return fmt.Errorf("encoding %q: %w", b.sources[i].Path, err)
+		for _, sub := range d.splitBatch(ctx, batch, b.vds[i]) {
+			work = append(work, func() error {
+				details := make([]string, len(sub.Jobs))
+				for k, j := range sub.Jobs {
+					details[k] = fmt.Sprintf("%s · with %d others from %s", j.Reason, len(sub.Jobs)-1, b.sources[i].Label)
+					progress.StartTask(ctx, r.Name, j.Slot, details[k])
+				}
+				sub.Duration = b.vds[i].Duration
+				sub.Progress = encodeProgress(ctx, r.Name, b.sources[i].Label, sub.Jobs, details)
+				err := sub.Run(ctx, d.runner)
+				for _, j := range sub.Jobs {
+					progress.FinishTask(ctx, r.Name, j.Slot, j.Reason, err)
+				}
+				if err != nil {
+					return fmt.Errorf("encoding %q: %w", b.sources[i].Path, err)
+				}
+				return nil
+			})
 		}
 	}
 	audio := ""
 	if b.audio != nil {
-		err := step(ctx, r.Name, "audio", func() error {
-			return ffmpeg.RunIfNeeded(ctx, d.runner, b.manifest, b.audio, d.forced(rebuild, b.audio))
-		})
-		if err != nil {
-			return fmt.Errorf("extracting audio: %w", err)
-		}
 		audio = b.audio.Output
+		work = append(work, func() error {
+			err := step(ctx, r.Name, "audio", func() error {
+				return ffmpeg.RunIfNeeded(ctx, d.runner, b.manifest, b.audio, d.forced(rebuild, b.audio))
+			})
+			if err != nil {
+				return fmt.Errorf("extracting audio: %w", err)
+			}
+			return nil
+		})
 	}
-	if err := step(ctx, r.Name, "posters", func() error { return runPosters(ctx, d, b, rebuild) }); err != nil {
-		return fmt.Errorf("making posters: %w", err)
+	work = append(work, func() error {
+		if err := step(ctx, r.Name, "posters", func() error { return runPosters(ctx, d, b, rebuild) }); err != nil {
+			return fmt.Errorf("making posters: %w", err)
+		}
+		return nil
+	})
+	if err := d.runAll(work); err != nil {
+		return err
 	}
 	if len(b.gainmaps) > 0 {
 		if err := step(ctx, r.Name, "gain maps", func() error { return buildGainMaps(ctx, d, b, rebuild) }); err != nil {
@@ -645,14 +672,60 @@ func runPosters(ctx context.Context, d deps, b *built, rebuild string) error {
 			return err
 		}
 	}
+	var work []func() error
 	for _, src := range b.sources {
 		if batch, ok := batches[src.Path]; ok {
-			if err := batch.Run(ctx, d.runner); err != nil {
+			work = append(work, func() error { return batch.Run(ctx, d.runner) })
+		}
+	}
+	return d.runAll(work)
+}
+
+// runAll runs each of work: one after another, stopping at the first
+// error, or in a cluster all at once, letting each finish so what
+// succeeds is kept for the next run.
+func (d deps) runAll(work []func() error) error {
+	if d.cluster == nil {
+		for _, f := range work {
+			if err := f(); err != nil {
 				return err
 			}
 		}
+		return nil
 	}
-	return nil
+	errs := make([]error, len(work))
+	var wg sync.WaitGroup
+	for i, f := range work {
+		wg.Go(func() { errs[i] = f() })
+	}
+	wg.Wait()
+	return errors.Join(errs...)
+}
+
+// splitBatch divides batch, the stale outputs of a source described by
+// vd, into the batches to run: in a cluster, as the master splits it;
+// otherwise unchanged.
+func (d deps) splitBatch(ctx context.Context, batch *ffmpeg.Batch, vd probe.VideoData) []*ffmpeg.Batch {
+	if d.cluster == nil || len(batch.Jobs) < 2 {
+		return []*ffmpeg.Batch{batch}
+	}
+	fps := vd.FPS
+	if fps <= 0 {
+		fps = 30
+	}
+	s := master.Stage{Width: int(vd.Width), Height: int(vd.Height), Frames: vd.Duration.Seconds() * fps}
+	for _, j := range batch.Jobs {
+		s.Outputs = append(s.Outputs, j.Args)
+	}
+	var out []*ffmpeg.Batch
+	for _, idx := range d.cluster.Split(ctx, s) {
+		sub := &ffmpeg.Batch{Manifest: batch.Manifest}
+		for _, i := range idx {
+			sub.Jobs = append(sub.Jobs, batch.Jobs[i])
+		}
+		out = append(out, sub)
+	}
+	return out
 }
 
 func printPlan(ctx context.Context, r *config.Resolved, d deps, only string) error {
