@@ -45,7 +45,16 @@ type task struct {
 
 type taskResult struct {
 	attempt string
+	sizes   []int64
 	err     error
+}
+
+// TaskResult is a finished task's outcome: the winning attempt's name,
+// which replaces api.Attempt in the task's paths, and the sizes its
+// worker reported for the task's Sizes.
+type TaskResult struct {
+	Attempt string
+	Sizes   []int64
 }
 
 // leaseState is one attempt at a task. A lease this master never
@@ -63,9 +72,11 @@ type leaseState struct {
 	ended               time.Time
 
 	// For orphans: when the master learned of it, and whether it
-	// finished with its outputs in place, waiting to be claimed.
+	// finished with its outputs in place, waiting to be claimed, with
+	// the sizes it reported.
 	orphaned  time.Time
 	succeeded bool
+	sizes     []int64
 }
 
 // adoptWait is how long an orphan lease waits for a goal to claim it
@@ -89,11 +100,18 @@ func (e *TaskError) Error() string {
 // It's queued behind every task of its priority or higher; see
 // WithPriority.
 func (m *Master) RunTask(ctx context.Context, label string, spec api.Task, progress func(api.Heartbeat)) (string, error) {
+	r, err := m.RunTaskResult(ctx, label, spec, progress)
+	return r.Attempt, err
+}
+
+// RunTaskResult is RunTask, returning the sizes the worker reported
+// as well.
+func (m *Master) RunTaskResult(ctx context.Context, label string, spec api.Task, progress func(api.Heartbeat)) (TaskResult, error) {
 	t := &task{key: spec.Key(), label: label, spec: spec, roots: spec.Roots(), progress: progress, priority: priorityOf(ctx), exclude: map[string]bool{}, done: make(chan taskResult, 1)}
 	m.mu.Lock()
-	if attempt, ok := m.claimOrphanLocked(t); ok {
+	if r, ok := m.claimOrphanLocked(t); ok {
 		m.mu.Unlock()
-		return attempt, nil
+		return r, nil
 	}
 	if t.lease == nil {
 		i := len(m.queue)
@@ -106,13 +124,13 @@ func (m *Master) RunTask(ctx context.Context, label string, spec api.Task, progr
 	m.mu.Unlock()
 	select {
 	case r := <-t.done:
-		return r.attempt, r.err
+		return TaskResult{Attempt: r.attempt, Sizes: r.sizes}, r.err
 	case <-ctx.Done():
 		m.mu.Lock()
 		t.cancelled = true
 		m.queue = slices.DeleteFunc(m.queue, func(q *task) bool { return q == t })
 		m.mu.Unlock()
-		return "", ctx.Err()
+		return TaskResult{}, ctx.Err()
 	}
 }
 
@@ -261,7 +279,13 @@ func (m *Master) nextLocked(w *workerState, req api.LeaseRequest) *api.Lease {
 		return out
 	}
 	spec := t.spec
-	spec.Args, spec.Dirs, spec.Partials = sub(spec.Args), sub(spec.Dirs), sub(spec.Partials)
+	spec.Args, spec.Dirs, spec.Partials, spec.Sizes = sub(spec.Args), sub(spec.Dirs), sub(spec.Partials), sub(spec.Sizes)
+	if spec.Then != nil {
+		spec.Then = make([][]string, len(t.spec.Then))
+		for i, args := range t.spec.Then {
+			spec.Then[i] = sub(args)
+		}
+	}
 	now := m.now()
 	ls := &leaseState{id: id, worker: w.Name, attempt: attempt, key: t.key, label: t.label, task: t, started: now, deadline: now.Add(m.ttl), current: true}
 	for _, p := range spec.Partials {
@@ -366,7 +390,7 @@ func (m *Master) complete(w http.ResponseWriter, r *http.Request, id pki.Identit
 		// A retry of a report already handled.
 	case ls.current && ls.task == nil:
 		// An orphan: keep its output for the goal that wants it.
-		ls.current, ls.ended, ls.reported, ls.succeeded = false, m.now(), true, true
+		ls.current, ls.ended, ls.reported, ls.succeeded, ls.sizes = false, m.now(), true, true, c.Sizes
 		slog.Info("An orphaned task finished; holding its output for its goal", "task", ls.label, "worker", id.Name)
 	case ls.current && !ls.task.cancelled:
 		ls.current, ls.ended, ls.reported = false, m.now(), true
@@ -380,7 +404,7 @@ func (m *Master) complete(w http.ResponseWriter, r *http.Request, id pki.Identit
 		if c.PeakRSS > 0 {
 			m.learnMemoryLocked(ls.task, c.PeakRSS)
 		}
-		m.finishLocked(ls.task, taskResult{attempt: ls.attempt})
+		m.finishLocked(ls.task, taskResult{attempt: ls.attempt, sizes: c.Sizes})
 	default:
 		// Another attempt won, or the lease expired, or the task was
 		// cancelled: this one's output isn't wanted.
@@ -551,7 +575,7 @@ func (m *Master) Queued() int {
 // claimOrphanLocked matches t with a lease a worker was running before
 // the master restarted. A running one becomes t's lease; a finished one
 // is t's result, if its outputs are still there.
-func (m *Master) claimOrphanLocked(t *task) (string, bool) {
+func (m *Master) claimOrphanLocked(t *task) (TaskResult, bool) {
 	for _, ls := range m.leases {
 		if ls.task != nil || ls.key != t.key {
 			continue
@@ -560,20 +584,20 @@ func (m *Master) claimOrphanLocked(t *task) (string, bool) {
 		case ls.current:
 			slog.Info("Adopting a task a worker kept running", "task", t.label, "worker", ls.worker, "lease", ls.id)
 			ls.task, ls.label, t.lease = t, t.label, ls
-			return "", false
+			return TaskResult{}, false
 		case ls.succeeded:
 			delete(m.leases, ls.id)
 			for _, p := range ls.partials {
 				if _, err := os.Stat(p); err != nil {
 					slog.Warn("An orphaned task's output is missing; running it again", "task", t.label, "path", p)
-					return "", false
+					return TaskResult{}, false
 				}
 			}
 			slog.Info("Adopting a task a worker finished while the master was away", "task", t.label, "worker", ls.worker)
-			return ls.attempt, true
+			return TaskResult{Attempt: ls.attempt, Sizes: ls.sizes}, true
 		}
 	}
-	return "", false
+	return TaskResult{}, false
 }
 
 // helloLeasesLocked reconciles the leases a worker says it holds with

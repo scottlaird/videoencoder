@@ -299,3 +299,30 @@ func TestStalePartials(t *testing.T) {
 		t.Error("output missing")
 	}
 }
+
+// pinRunner records the pin each command ran with.
+type pinRunner struct {
+	fakeRunner
+	pins []string
+}
+
+func (p *pinRunner) Run(ctx context.Context, argv []string) error {
+	p.pins = append(p.pins, PinOf(ctx))
+	return p.fakeRunner.Run(ctx, argv)
+}
+
+// A batch runs with its jobs' pin.
+func TestBatchPin(t *testing.T) {
+	dir := t.TempDir()
+	a := newJob(dir, "a", "k1", "-c:v", "libx264")
+	b := newJob(dir, "b", "k1", "-c:v", "hevc_qsv")
+	b.Pin = "qsv/A310"
+	batch := Batch{Manifest: manifest(t, dir), Jobs: []*Job{a, b}}
+	r := &pinRunner{}
+	if err := batch.Run(context.Background(), r); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(r.pins, []string{"qsv/A310"}) {
+		t.Errorf("ran with pins %q, want qsv/A310", r.pins)
+	}
+}

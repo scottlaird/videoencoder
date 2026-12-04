@@ -207,54 +207,97 @@ func Score(ctx context.Context, e Executor, distorted, reference string, width, 
 // set and e is a ProgressExecutor.
 func ScoreProgress(ctx context.Context, e Executor, distorted, reference string, width, height uint64, threads int, tmpDir, name, prefilter, transfer string, model VMAFModel,
 	total time.Duration, fps float64, progress func(Progress)) (Metrics, error) {
-	vmafConv := ""
-	if model.HDR {
-		var err error
-		if vmafConv, err = hdrConversion(transfer, width, height, model.Display); err != nil {
-			return Metrics{}, err
-		}
+	sc, err := PrepareScore(distorted, reference, width, height, threads, tmpDir, name, prefilter, transfer, model)
+	if err != nil {
+		return Metrics{}, err
 	}
-	if model.stripped != nil {
-		p := filepath.Join(tmpDir, name+".model.json")
-		if strings.ContainsAny(p, "|'") {
-			return Metrics{}, fmt.Errorf("scoring: scratch path %s can't contain | or '", p)
-		}
-		if err := os.WriteFile(p, model.stripped, 0o644); err != nil {
-			return Metrics{}, fmt.Errorf("scoring: %w", err)
-		}
-		defer os.Remove(p)
-		model.Path = p
-	}
-	logPath := filepath.Join(tmpDir, name+".vmaf.json")
-	colorLogPath := filepath.Join(tmpDir, name+".ciede.json")
-	distBlocks := filepath.Join(tmpDir, name+".dist.blocks")
-	refBlocks := filepath.Join(tmpDir, name+".ref.blocks")
-	for _, p := range []string{logPath, colorLogPath, distBlocks, refBlocks} {
-		defer os.Remove(p)
-	}
-	space, blockFilter := colorSpaceFor(transfer)
-	argv := scoreArgv(distorted, reference, width, height, threads, logPath, colorLogPath, distBlocks, refBlocks, prefilter, blockFilter, model, vmafConv)
+	defer sc.Close()
 	run := e.Exec
 	if pe, ok := e.(ProgressExecutor); ok && progress != nil && fps > 0 {
 		run = func(ctx context.Context, argv []string) (Measurement, error) {
 			return pe.ExecProgress(ctx, argv, total, fps, progress)
 		}
 	}
-	if _, err := run(ctx, argv); err != nil {
+	if _, err := run(ctx, sc.Argv); err != nil {
 		return Metrics{}, fmt.Errorf("scoring: %w", err)
 	}
-	bw, bh := blockSize(width, height)
-	if err := checkFrameCounts(distBlocks, refBlocks, bw, bh); err != nil {
+	return sc.Read()
+}
+
+// ScoreRun is a scoring ready to run, here or elsewhere: run Argv, then
+// Read the metrics from the files it wrote, then Close it to remove
+// them.
+type ScoreRun struct {
+	// Argv is the scoring command.
+	Argv []string
+	// Outputs are the files Argv writes, all in the scratch directory.
+	Outputs []string
+
+	logPath, colorLogPath, distBlocks, refBlocks string
+	width, height                                uint64
+	space                                        colorSpace
+	model                                        string // a stripped model's file, to remove
+}
+
+// PrepareScore prepares a scoring as Score runs it, writing any model
+// file it needs to tmpDir.
+func PrepareScore(distorted, reference string, width, height uint64, threads int, tmpDir, name, prefilter, transfer string, model VMAFModel) (*ScoreRun, error) {
+	vmafConv := ""
+	if model.HDR {
+		var err error
+		if vmafConv, err = hdrConversion(transfer, width, height, model.Display); err != nil {
+			return nil, err
+		}
+	}
+	sc := &ScoreRun{
+		logPath:      filepath.Join(tmpDir, name+".vmaf.json"),
+		colorLogPath: filepath.Join(tmpDir, name+".ciede.json"),
+		distBlocks:   filepath.Join(tmpDir, name+".dist.blocks"),
+		refBlocks:    filepath.Join(tmpDir, name+".ref.blocks"),
+		width:        width,
+		height:       height,
+	}
+	sc.Outputs = []string{sc.logPath, sc.colorLogPath, sc.distBlocks, sc.refBlocks}
+	if model.stripped != nil {
+		p := filepath.Join(tmpDir, name+".model.json")
+		if strings.ContainsAny(p, "|'") {
+			return nil, fmt.Errorf("scoring: scratch path %s can't contain | or '", p)
+		}
+		if err := os.WriteFile(p, model.stripped, 0o644); err != nil {
+			return nil, fmt.Errorf("scoring: %w", err)
+		}
+		model.Path, sc.model = p, p
+	}
+	space, blockFilter := colorSpaceFor(transfer)
+	sc.space = space
+	sc.Argv = scoreArgv(distorted, reference, width, height, threads, sc.logPath, sc.colorLogPath, sc.distBlocks, sc.refBlocks, prefilter, blockFilter, model, vmafConv)
+	return sc, nil
+}
+
+// Read reads the metrics from the files the scoring wrote.
+func (sc *ScoreRun) Read() (Metrics, error) {
+	bw, bh := blockSize(sc.width, sc.height)
+	if err := checkFrameCounts(sc.distBlocks, sc.refBlocks, bw, bh); err != nil {
 		return Metrics{}, err
 	}
-	m, err := readLogs(logPath, colorLogPath)
+	m, err := readLogs(sc.logPath, sc.colorLogPath)
 	if err != nil {
 		return Metrics{}, err
 	}
-	st, err := ColorShift(distBlocks, refBlocks, bw, bh, space)
+	st, err := ColorShift(sc.distBlocks, sc.refBlocks, bw, bh, sc.space)
 	m.ColorShiftP99, m.ColorShiftP999 = st.ShiftP99, st.ShiftP999
 	m.ColorFlickerP99, m.ColorFlickerP999 = st.FlickerP99, st.FlickerP999
 	return m, err
+}
+
+// Close removes the scoring's files.
+func (sc *ScoreRun) Close() {
+	for _, p := range sc.Outputs {
+		os.Remove(p)
+	}
+	if sc.model != "" {
+		os.Remove(sc.model)
+	}
 }
 
 // maxFrameDiff is how many frames an encode may have more or fewer

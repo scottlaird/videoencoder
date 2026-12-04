@@ -40,21 +40,27 @@ func goalOptions(req api.GoalRequest, globalPath string) options {
 		overrides:  maps.Clone(req.Overrides),
 		paths:      req.Targets,
 	}
+	if req.Tune {
+		o.mode = "tune"
+	}
 	if o.overrides == nil {
 		o.overrides = map[string]any{}
 	}
 	return o
 }
 
-// goalExec runs goals on the master: a local render, with ffmpeg sent
-// to workers.
+// goalExec runs goals on the master: a local render or tune, with
+// ffmpeg sent to workers.
 func goalExec(m *master.Master, globalPath string) master.GoalExec {
 	return func(ctx context.Context, g api.Goal) error {
+		runner := &master.Runner{M: m, Local: ffmpeg.ExecRunner{Stdout: os.Stderr, Stderr: os.Stderr}, Prober: probe.FFProbe{}}
 		d := deps{
-			runner: &master.Runner{M: m, Local: ffmpeg.ExecRunner{Stdout: os.Stderr, Stderr: os.Stderr}, Prober: probe.FFProbe{}},
-			exec:   bench.ExecExecutor{Stderr: os.Stderr},
-			prober: probe.FFProbe{},
-			stdout: io.Discard,
+			runner:  runner,
+			chains:  runner,
+			classes: m.DeviceClasses,
+			exec:    bench.ExecExecutor{Stderr: os.Stderr},
+			prober:  probe.FFProbe{},
+			stdout:  io.Discard,
 			// A resumed goal doesn't rebuild what it already rebuilt.
 			rebuiltSince: g.Created,
 			cluster:      m,
@@ -147,7 +153,7 @@ func goalRequest(o options) (api.GoalRequest, error) {
 	if err != nil {
 		return api.GoalRequest{}, err
 	}
-	req := api.GoalRequest{Pipeline: o.pipeline, Rebuild: o.rebuild, Only: o.only, NoPublish: !o.publish, Prune: o.prune, Overrides: map[string]any{}}
+	req := api.GoalRequest{Pipeline: o.pipeline, Rebuild: o.rebuild, Only: o.only, NoPublish: !o.publish, Prune: o.prune, Tune: o.mode == "tune", Overrides: map[string]any{}}
 	for _, p := range o.paths {
 		if _, _, ok := config.Split(p); ok {
 			req.Targets = append(req.Targets, p)
@@ -164,7 +170,7 @@ func goalRequest(o options) (api.GoalRequest, error) {
 		case "outdir", "streamdir":
 			return req, fmt.Errorf("--%s isn't supported on the cluster yet; use --local", k)
 		case "tune":
-			// Tuning isn't part of a render.
+			// --jobs: the master runs every search at once.
 		default:
 			req.Overrides[k] = v
 		}

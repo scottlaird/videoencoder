@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -55,7 +56,10 @@ func (t *tail) String() string {
 // prepared is a task with its paths mapped to this host.
 type prepared struct {
 	argv     []string
+	then     [][]string // more commands, each a full argv
 	partials []string
+	sizes    []string
+	scratch  string // the attempt's scratch directory, if it uses one
 }
 
 // prepare maps l's task to this host: its tool to a binary and its
@@ -79,26 +83,47 @@ func (w *Worker) prepare(l api.Lease, devices map[string]api.Device) (*prepared,
 	if !ok {
 		return nil, &api.Fail{Class: api.FailTask, Message: fmt.Sprintf("this worker doesn't run %q", t.Tool)}
 	}
-	p := &prepared{argv: []string{bin}}
+	p := &prepared{}
+	scratch := filepath.Join(w.scratchRoot(), "videoencoder-"+l.ID)
+	usesScratch := false
 	resolve := func(s string) (string, *api.Fail) {
 		out, err := api.Detokenize(w.Paths, s)
 		if err != nil {
 			return "", &api.Fail{Class: api.FailInput, Message: err.Error()}
 		}
+		if strings.Contains(out, api.Scratch) {
+			usesScratch = true
+			out = strings.ReplaceAll(out, api.Scratch, scratch)
+		}
 		return out, nil
 	}
-	for _, a := range t.Args {
-		a, f := resolve(a)
+	command := func(args []string) ([]string, *api.Fail) {
+		argv := []string{bin}
+		for _, a := range args {
+			a, f := resolve(a)
+			if f != nil {
+				return nil, f
+			}
+			if strings.Contains(a, api.DevicePlaceholder) {
+				if device == "" || strings.HasPrefix(device, "default ") {
+					return nil, &api.Fail{Class: api.FailTask, Message: fmt.Sprintf("the task's arguments name %s, but this worker has no device path for it; set devices: in worker.yaml", api.DevicePlaceholder)}
+				}
+				a = strings.ReplaceAll(a, api.DevicePlaceholder, device)
+			}
+			argv = append(argv, a)
+		}
+		return argv, nil
+	}
+	var f *api.Fail
+	if p.argv, f = command(t.Args); f != nil {
+		return nil, f
+	}
+	for _, args := range t.Then {
+		argv, f := command(args)
 		if f != nil {
 			return nil, f
 		}
-		if strings.Contains(a, api.DevicePlaceholder) {
-			if device == "" || strings.HasPrefix(device, "default ") {
-				return nil, &api.Fail{Class: api.FailTask, Message: fmt.Sprintf("the task's arguments name %s, but this worker has no device path for it; set devices: in worker.yaml", api.DevicePlaceholder)}
-			}
-			a = strings.ReplaceAll(a, api.DevicePlaceholder, device)
-		}
-		p.argv = append(p.argv, a)
+		p.then = append(p.then, argv)
 	}
 	for _, s := range t.Partials {
 		s, f := resolve(s)
@@ -106,6 +131,13 @@ func (w *Worker) prepare(l api.Lease, devices map[string]api.Device) (*prepared,
 			return nil, f
 		}
 		p.partials = append(p.partials, s)
+	}
+	for _, s := range t.Sizes {
+		s, f := resolve(s)
+		if f != nil {
+			return nil, f
+		}
+		p.sizes = append(p.sizes, s)
 	}
 	for _, in := range t.Inputs {
 		path, f := resolve(in.Path)
@@ -129,7 +161,21 @@ func (w *Worker) prepare(l api.Lease, devices map[string]api.Device) (*prepared,
 			return nil, &api.Fail{Class: api.FailTask, Message: err.Error()}
 		}
 	}
+	if usesScratch {
+		if err := os.MkdirAll(scratch, 0o755); err != nil {
+			return nil, &api.Fail{Class: api.FailTask, Message: err.Error()}
+		}
+		p.scratch = scratch
+	}
 	return p, nil
+}
+
+// scratchRoot is where attempts' scratch directories go.
+func (w *Worker) scratchRoot() string {
+	if w.ScratchDir != "" {
+		return w.ScratchDir
+	}
+	return os.TempDir()
 }
 
 // held is a lease this worker is running, or reporting the result of.
@@ -244,13 +290,42 @@ func (w *Worker) runLease(ctx, runCtx context.Context, h *held) {
 	start := time.Now()
 	var usage api.Usage
 	execCtx := ffmpeg.WithUsage(runCtx, func(u ffmpeg.Usage) {
-		usage = api.Usage{CPU: u.CPU, PeakRSS: u.PeakRSS}
+		usage.CPU += u.CPU
+		usage.PeakRSS = max(usage.PeakRSS, u.PeakRSS)
 	})
 	err := w.exec()(execCtx, p.argv, l.Task.Total, func(pr ffmpeg.Progress) {
 		mu.Lock()
 		last = api.Heartbeat{Encoded: pr.Encoded, Total: pr.Total, Elapsed: pr.Elapsed}
 		mu.Unlock()
 	}, stderr)
+	for i, argv := range p.then {
+		if err != nil || runCtx.Err() != nil {
+			break
+		}
+		mu.Lock()
+		last = api.Heartbeat{Step: i + 1, Encoded: last.Total, Total: last.Total, Elapsed: time.Since(start)}
+		mu.Unlock()
+		log.Info("Running the task's next command", "argv", argv)
+		err = w.exec()(execCtx, argv, 0, func(pr ffmpeg.Progress) {
+			mu.Lock()
+			last.Elapsed = time.Since(start)
+			mu.Unlock()
+		}, stderr)
+	}
+	var sizes []int64
+	for _, path := range p.sizes {
+		if err != nil {
+			break
+		}
+		var st os.FileInfo
+		if st, err = os.Stat(path); err == nil {
+			sizes = append(sizes, st.Size())
+		}
+	}
+	if p.scratch != "" {
+		// Before the result goes, so nothing is left once it has.
+		os.RemoveAll(p.scratch)
+	}
 	reason := h.stopReason()
 	h.cancel()
 	<-hbDone
@@ -258,7 +333,7 @@ func (w *Worker) runLease(ctx, runCtx context.Context, h *held) {
 
 	if err == nil && reason == "" {
 		log.Info("Task done", "elapsed", elapsed.Round(time.Second), "cpu", usage.CPU.Round(time.Second), "peak_rss_mb", usage.PeakRSS>>20)
-		w.report(ctx, l.ID, "complete", api.Complete{Elapsed: elapsed, Usage: usage})
+		w.report(ctx, l.ID, "complete", api.Complete{Elapsed: elapsed, Sizes: sizes, Usage: usage})
 		return
 	}
 	for _, path := range p.partials {

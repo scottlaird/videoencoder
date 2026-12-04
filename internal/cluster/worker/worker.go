@@ -57,6 +57,10 @@ type Worker struct {
 	// QuarantineFor is how long a device that fails stays out of use;
 	// default DeviceQuarantine.
 	QuarantineFor time.Duration
+	// ScratchDir is where each attempt that asks for one gets its
+	// private scratch directory (see api.Scratch); "" is the system's
+	// temporary directory.
+	ScratchDir string
 	// Recheck, if set, detects the worker's encoders and devices again,
 	// every RecheckEvery (default an hour) while it's idle. A change is
 	// reported to the master with a new hello.

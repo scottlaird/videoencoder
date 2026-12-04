@@ -72,7 +72,20 @@ func Detect(ctx context.Context, bin string, devices []api.Device, run RunFunc) 
 		}
 	}
 	slices.SortFunc(devs, func(a, b api.Device) int { return strings.Compare(a.Kind+a.Path, b.Kind+b.Path) })
+	if out, err := run(ctx, []string{bin, "-hide_banner", "-filters"}); err == nil && hasFilter(out, api.VMAF) {
+		encoders = append(encoders, api.VMAF)
+	}
 	return encoders, devs, nil
+}
+
+// hasFilter reports whether ffmpeg -filters output lists name.
+func hasFilter(out []byte, name string) bool {
+	for line := range strings.Lines(string(out)) {
+		if f := strings.Fields(line); len(f) >= 2 && f[1] == name {
+			return true
+		}
+	}
+	return false
 }
 
 // parseEncoders reads ffmpeg -encoders: a legend, a line of dashes,

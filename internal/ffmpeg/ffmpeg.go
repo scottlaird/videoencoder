@@ -118,6 +118,12 @@ type Job struct {
 	// or state.UpToDate if it doesn't; set when it's added to one.
 	Reason string
 
+	// Pin, if set, is the class of device the job's hardware encoder
+	// must use, such as "qsv/A310": the one its quality was tuned on,
+	// since another may encode differently. A cluster runs the job only
+	// on that class; here it's ignored.
+	Pin string
+
 	// Tag makes the partial file's name unique to one attempt, so that
 	// two hosts building the same output on shared storage never write
 	// the same file. "" means DefaultTag(): this host and process.
@@ -302,6 +308,9 @@ func (b *Batch) Run(ctx context.Context, r Runner) error {
 	}
 
 	slog.Info("Running ffmpeg", "outputs", len(b.Jobs), "argv", argv)
+	if pin := b.pin(); pin != "" {
+		ctx = WithPin(ctx, pin)
+	}
 	if pr, ok := r.(ProgressRunner); ok && b.Progress != nil {
 		err = pr.RunProgress(ctx, argv, b.Duration, b.Progress)
 	} else {
@@ -327,6 +336,36 @@ func (b *Batch) Run(ctx context.Context, r Runner) error {
 	}
 	errs = append(errs, b.Manifest.Save())
 	return errors.Join(errs...)
+}
+
+// pin is the pin of the batch's jobs. Jobs pinned to different
+// classes can't share a device; the first's wins, with a warning.
+func (b *Batch) pin() string {
+	pin := ""
+	for _, j := range b.Jobs {
+		switch {
+		case j.Pin == "" || j.Pin == pin:
+		case pin == "":
+			pin = j.Pin
+		default:
+			slog.Warn("A batch's renditions were tuned on different devices; running them all on the first's", "pin", pin, "other", j.Pin, "output", filepath.Base(j.Output))
+		}
+	}
+	return pin
+}
+
+type pinKey struct{}
+
+// WithPin returns ctx carrying pin for the commands run with it: the
+// class of device their hardware encoder must use. See Job.Pin.
+func WithPin(ctx context.Context, pin string) context.Context {
+	return context.WithValue(ctx, pinKey{}, pin)
+}
+
+// PinOf is the pin ctx carries, or "".
+func PinOf(ctx context.Context) string {
+	p, _ := ctx.Value(pinKey{}).(string)
+	return p
 }
 
 func (b *Batch) removePartials() {

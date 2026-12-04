@@ -3,17 +3,23 @@ package main
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/scottlaird/videoencoder/internal/cluster/master"
 	"github.com/scottlaird/videoencoder/internal/config"
 	"github.com/scottlaird/videoencoder/internal/ffmpeg"
+	"github.com/scottlaird/videoencoder/internal/plan"
 	"github.com/scottlaird/videoencoder/internal/progress"
 	"github.com/scottlaird/videoencoder/internal/state"
+	"go.yaml.in/yaml/v4"
 )
 
 func TestMatchesStage(t *testing.T) {
@@ -181,7 +187,7 @@ publish:
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := m.Entries["fast:main/av1-240"]; ok {
+	if _, ok := m.Entries["fast:0/av1-240"]; ok {
 		t.Error("the manifest still records fast's av1-240, which lost its slot")
 	}
 
@@ -265,5 +271,176 @@ pipelines:
 	}
 	if _, ok := m.Entries["b:main/h264-240"]; !ok {
 		t.Errorf("the manifest doesn't record b's h264-240: %v", m.Entries)
+	}
+}
+
+// countingChains runs chains here, counting them.
+type countingChains struct {
+	mu sync.Mutex
+	n  int
+}
+
+func (c *countingChains) RunChain(ctx context.Context, ch *ffmpeg.Chain) ([]int64, error) {
+	c.mu.Lock()
+	c.n++
+	c.mu.Unlock()
+	return ffmpeg.LocalChains{Runner: ffmpeg.ExecRunner{Stdout: io.Discard, Stderr: io.Discard}}.RunChain(ctx, ch)
+}
+
+func (c *countingChains) count() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.n
+}
+
+// A render tunes what a tune: true stage hasn't tuned for its encoder,
+// and renders with it; the next render tunes nothing.
+func TestRenderTunesStale(t *testing.T) {
+	testRenderTunes(t, false)
+}
+
+// In a cluster, the trials run as chains.
+func TestRenderTunesStaleChains(t *testing.T) {
+	testRenderTunes(t, true)
+}
+
+func testRenderTunes(t *testing.T, cluster bool) {
+	requireTools(t, "ffmpeg", "ffprobe", "packager")
+	dir := t.TempDir()
+	src := filepath.Join(dir, "clip.mov")
+	makeClip(t, src)
+	if err := os.WriteFile(filepath.Join(dir, "videoencoder.yaml"), []byte(`
+tune: {ranges: [{start: 0s, duration: 1s}], target_vmaf: 90}
+encoders: {h264: null, h265: null}
+renditions: {av1-480: null, av1-720: null, av1-1080: null, av1-1440: null, av1-2160: null, av1-3240: null,
+  av1-4320: null, av1-120: {encoder: av1, height: 120}, av1-240: {encoder: av1, height: 240}}
+thumbnails: {enabled: false}
+profiles:
+  fast:
+    encoders:
+      av1: {preset: svtav1-p5, args: [-preset, "10", -pix_fmt, yuv420p10le]}
+pipelines:
+  default:
+    stages:
+      - {name: fast, profile: fast, renditions: [av1-240], tune: true}
+      - {name: full, renditions: [av1-120]}
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	o, err := parseArgs([]string{"--config", "", src}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, _ := testDeps(io.Discard)
+	chains := &countingChains{}
+	if cluster {
+		d.cluster, d.chains = oneBatch{}, chains
+	}
+	planOut := func() string {
+		t.Helper()
+		var out bytes.Buffer
+		po, dp := o, d
+		po.mode, dp.stdout = "plan", &out
+		if err := run(context.Background(), po, dp); err != nil {
+			t.Fatal(err)
+		}
+		return out.String()
+	}
+	if p := planOut(); !strings.Contains(p, "# stage fast (profile fast, preference 1):\n#   tune first: av1-240 (not tuned for libsvtav1);") {
+		t.Errorf("plan before tuning:\n%s", p)
+	}
+	rec := &recorder{}
+	if err := run(progress.WithReporter(context.Background(), rec), o, d); err != nil {
+		t.Fatalf("render: %v", err)
+	}
+	if p := planOut(); !strings.Contains(p, "#   tune: every rendition is tuned for its encoder") {
+		t.Errorf("plan after tuning:\n%s", p)
+	}
+	sidecarPath := filepath.Join(dir, "clip"+config.SidecarSuffix)
+	sidecar, err := os.ReadFile(sidecarPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sc struct {
+		Profiles map[string]config.Profile `yaml:"profiles"`
+	}
+	if err := yaml.Unmarshal(sidecar, &sc); err != nil {
+		t.Fatal(err)
+	}
+	tuned := sc.Profiles["fast"].Renditions["av1-240"]
+	if tuned == nil || tuned.TunedFor != "libsvtav1" {
+		t.Fatalf("fast's av1-240 wasn't tuned:\n%s", sidecar)
+	}
+	tasks := map[string]progress.Task{}
+	for _, task := range rec.state("clip").Tasks {
+		tasks[task.Name] = task
+	}
+	for _, name := range []string{"fast:tune/sdr/av1-240", "fast:0/av1-240", "full:0/av1-120"} {
+		if tasks[name].Status != progress.Done {
+			t.Errorf("task %s = %+v, want done; have %v", name, tasks[name], slices.Collect(maps.Keys(tasks)))
+		}
+	}
+	if cluster && chains.count() == 0 {
+		t.Error("no trials ran as chains")
+	}
+	// The render used the tuned quality.
+	m, err := state.Load(filepath.Join(dir, "transcodes", "clip"), "clip")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e, ok := m.Entries["fast:0/av1-240"]; !ok || !strings.Contains(e.Args, fmt.Sprintf("-crf %g ", tuned.Quality)) {
+		t.Errorf("fast's av1-240 wasn't rendered at crf %g: %+v", tuned.Quality, e)
+	}
+
+	ran := chains.count()
+	rec = &recorder{}
+	if err := run(progress.WithReporter(context.Background(), rec), o, d); err != nil {
+		t.Fatal(err)
+	}
+	for _, task := range rec.state("clip").Tasks {
+		if strings.Contains(task.Name, ":tune/") {
+			t.Errorf("the second render tuned: %+v", task)
+		}
+	}
+	if again, _ := os.ReadFile(sidecarPath); string(again) != string(sidecar) {
+		t.Errorf("the second render changed the sidecar:\n%s", again)
+	}
+	if chains.count() != ran {
+		t.Errorf("the second render ran %d chains", chains.count()-ran)
+	}
+}
+
+// In a cluster, a hardware encoder's quality counts as tuned only on a
+// class of device some worker has.
+func TestTunedForCluster(t *testing.T) {
+	tg := &plan.Target{Name: "h265-1080", Encoder: config.Encoder{Codec: "hevc_qsv"}}
+	sw := &plan.Target{Name: "av1-1080", Encoder: config.Encoder{Codec: "libsvtav1"}}
+	cluster := deps{classes: func(string) []string { return []string{"qsv/B580"} }}
+	for _, tc := range []struct {
+		tunedFor string
+		target   *plan.Target
+		d        deps
+		want     bool
+	}{
+		{"hevc_qsv qsv/A310", tg, deps{}, true},
+		{"hevc_qsv qsv/A310", tg, cluster, false},
+		{"hevc_qsv qsv/B580", tg, cluster, true},
+		{"hevc_qsv", tg, cluster, false},
+		{"libsvtav1", sw, cluster, true},
+		{"", sw, deps{}, false},
+	} {
+		if got := tunedFor(&config.Rendition{TunedFor: tc.tunedFor}, tc.target, false, tc.d); got != tc.want {
+			t.Errorf("tunedFor(%q, %s, cluster %v) = %v, want %v", tc.tunedFor, tc.target.Encoder.Codec, tc.d.classes != nil, got, tc.want)
+		}
+	}
+	if c, err := cluster.deviceClass("hevc_qsv"); c != "qsv/B580" || err != nil {
+		t.Errorf("deviceClass(hevc_qsv) = %q, %v", c, err)
+	}
+	if c, err := cluster.deviceClass("libx265"); c != "" || err != nil {
+		t.Errorf("deviceClass(libx265) = %q, %v", c, err)
+	}
+	none := deps{classes: func(string) []string { return nil }}
+	if _, err := none.deviceClass("hevc_qsv"); err == nil {
+		t.Error("deviceClass with no workers for hevc_qsv succeeded")
 	}
 }

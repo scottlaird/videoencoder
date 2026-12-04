@@ -9,7 +9,9 @@ import (
 // Caps is what a worker can run, as it reports in hello.
 type Caps struct {
 	// Encoders are the ffmpeg encoders it has: software ones as ffmpeg
-	// lists them, hardware ones only once a test encode works.
+	// lists them, hardware ones only once a test encode works. VMAF is
+	// listed too if its ffmpeg has the filter, which tune's scoring
+	// needs.
 	Encoders []string `json:"encoders"`
 	// Devices are its hardware encoders' devices.
 	Devices []Device `json:"devices"`
@@ -27,6 +29,22 @@ type Device struct {
 	Model string `json:"model,omitempty" yaml:"model"`
 	// Sessions is how many encodes it runs at once.
 	Sessions int `json:"sessions" yaml:"sessions"`
+}
+
+// Class is the device's class, what a tuned quality is pinned to: its
+// kind and model, such as "qsv/A310", or its kind alone without a
+// model. Devices of one class encode alike.
+func (d Device) Class() string {
+	if d.Model == "" {
+		return d.Kind
+	}
+	return d.Kind + "/" + d.Model
+}
+
+// ClassKind is the kind of device in class.
+func ClassKind(class string) string {
+	kind, _, _ := strings.Cut(class, "/")
+	return kind
 }
 
 // Resources are amounts of CPU, memory and device sessions: a worker's
@@ -95,6 +113,9 @@ type Needs struct {
 	// Resources it's expected to use: an estimate, since nothing
 	// enforces it.
 	Resources Resources `json:"resources"`
+	// Pin, if set, is the class of device its hardware encoder must
+	// use (see Device.Class): the one its quality was tuned on.
+	Pin string `json:"pin,omitempty"`
 }
 
 // CanRun reports whether a worker with caps has every encoder n uses
@@ -106,12 +127,21 @@ func (n Needs) CanRun(caps Caps) bool {
 		}
 	}
 	for kind := range n.Resources.Sessions {
-		if !slices.ContainsFunc(caps.Devices, func(d Device) bool { return d.Kind == kind }) {
+		if !slices.ContainsFunc(caps.Devices, func(d Device) bool { return d.Kind == kind && n.Allows(d) }) {
 			return false
 		}
 	}
 	return true
 }
+
+// Allows reports whether n's pin lets it use d.
+func (n Needs) Allows(d Device) bool {
+	return n.Pin == "" || ClassKind(n.Pin) != d.Kind || d.Class() == n.Pin
+}
+
+// VMAF is listed among a worker's encoders when its ffmpeg has the
+// libvmaf filter.
+const VMAF = "libvmaf"
 
 // DevicePlaceholder in a task's arguments becomes the path of the
 // device the worker gives the task.

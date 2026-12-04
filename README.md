@@ -691,7 +691,8 @@ A stage has:
 - `name`, unique in its pipeline.
 - `profile`, or none to encode with the video's own settings.
 - `renditions`, globs over rendition names; unset means every one.
-- `tune: true` to tune the stage's renditions under its profile.
+- `tune: true` to tune the stage's renditions under its profile, before
+  it renders them.
 - `publish`, true unless set to false: publish when the stage is done.
 - `after`, an earlier stage this one waits for.
 - `preference`, which stage's encode the stream keeps when two build
@@ -735,8 +736,7 @@ video's own settings, and its slots have no stage name, as before.
 
 `videoencoder tune` tunes each stage that says `tune: true`, under its
 profile, and writes a profile's qualities to the sidecar under
-`profiles.<name>.renditions`, so each stage keeps its own. Renders
-don't tune yet; run `tune` first:
+`profiles.<name>.renditions`, so each stage keeps its own:
 
 ```yaml
 profiles:
@@ -748,6 +748,15 @@ profiles:
 ```
 
 A config without pipelines tunes as before.
+
+A render tunes first, too: for each stage that says `tune: true`, the
+renditions whose quality isn't tuned for their encoder, such as a new
+rendition, or one whose profile now uses another encoder. It then
+renders with what it found. `plan` lists what a render would tune. A
+quality set by hand, which a render shouldn't retune, wants
+`tune: false` on its rendition. A render doesn't yet notice a quality
+tuned for another target or VMAF model; run `videoencoder tune` after
+changing those. Every tuning stage tunes before any stage renders.
 
 ## Publishing
 
@@ -825,6 +834,16 @@ videoencoder cancel 20261203-175325-9af0
 videoencoder --local 2026/20261101-foo   # render here instead
 ```
 
+`videoencoder tune` on a client is a goal too, and so is the tuning a
+render does first. The searches still run on the master, but each
+lossless reference is a task, and each trial's encode and scoring run
+together as one task, on a worker whose ffmpeg has libvmaf. The trial's
+encode goes to a scratch directory on the worker's own disk, so only
+the scoring's logs come back. Every search runs at once, so the queue
+decides how many trials run. Trials are cached in
+`tune-results.csv` as before, so a goal that's resumed after a master
+restart replays its searches from the cache.
+
 `encode` turns its paths into logical paths with this host's `paths:`,
 so they must be under a mapped root, and submits them to the master as
 a goal. The master checks that the targets exist and their configs load
@@ -890,6 +909,27 @@ Each task's hardware outputs share one device, the one with the most
 sessions free. Encoder arguments that name a device can say
 `{device}`, such as `args: [-qsv_device, "{device}", ...]`, and the
 worker fills in the device's path.
+
+A device's `model` names its class, `kind/model`, such as `qsv/A310`
+(or just `qsv` without a model), and tuning pins hardware encoders to
+a class, since another generation of the same kind may encode
+differently at the same quality setting. A tune on the cluster runs a
+hardware encoder's trials only on the class the connected workers have
+the most sessions of, keeps those trials apart from other classes' in
+`tune-results.csv`, and records the class in `tuned_for`:
+
+```yaml
+h265-1080:
+  tuned_for: hevc_qsv qsv/A310
+  quality: 23 # tuned 2026-12-04: VMAF 95.1 (target 95)
+```
+
+Renders using that quality run only on `qsv/A310` devices. When no
+connected worker has the class any more, or a hardware quality was
+tuned without one (by a local `videoencoder tune`), a render on the
+cluster counts it as untuned, so a `tune: true` stage tunes it again.
+Software encoders aren't pinned: the ffmpeg version in their trials'
+key already covers what matters. A local render ignores pins.
 
 The master learns how fast each worker is. Every task carries an
 estimate of its work: decoding its input plus each output's encode,
