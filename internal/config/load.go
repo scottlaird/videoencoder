@@ -58,6 +58,13 @@ type Resolved struct {
 	// Merged is the merged YAML with each value annotated with the file
 	// it came from, for display.
 	Merged *yaml.Node
+	// Profile is the profile applied, by WithProfile, or "".
+	Profile string
+
+	// raw is the merged layers before presets are expanded, and deleted
+	// the entries they deleted, for WithProfile.
+	raw     *yaml.Node
+	deleted map[string]bool
 }
 
 // source is one config layer.
@@ -78,11 +85,17 @@ func (l *Loader) Load(v Video) (*Resolved, error) {
 	for _, s := range layers {
 		mergeInto(merged, s.node, s.label, "", deleted)
 	}
+	return finish(v, merged, deleted)
+}
+
+// finish expands, decodes, checks and resolves merged layers.
+func finish(v Video, merged *yaml.Node, deleted map[string]bool) (*Resolved, error) {
+	raw := copyNode(merged)
 	if err := expandEncoders(merged, deleted); err != nil {
 		return nil, fmt.Errorf("video %s in %s: %w", v.Name, v.Dir, err)
 	}
 
-	r := &Resolved{Video: v, Merged: merged}
+	r := &Resolved{Video: v, Merged: merged, raw: raw, deleted: deleted}
 	if err := merged.Load(&r.Config, yaml.WithKnownFields()); err != nil {
 		return nil, fmt.Errorf("video %s: %w", v.Name, err)
 	}

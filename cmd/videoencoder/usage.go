@@ -49,8 +49,13 @@ rebuilt and why. Encodes nothing.`,
 		summary: "find each rendition's quality for the target VMAF and write it to the sidecar",
 		about: `Encodes short samples of each video to find the quality setting each
 rendition needs to reach tune.target_vmaf, and writes the results into
-the video's sidecar. Review them, then render.`,
-		flags: []string{"config", "jobs", "outdir", "tui", "local"},
+the video's sidecar. Review them, then render.
+
+With pipelines in the config, it tunes each stage of the pipeline that says
+tune: true, under that stage's profile, writing a profile's qualities under
+profiles.<name>.renditions in the sidecar. --pipeline picks the pipeline;
+the default is the one named "default".`,
+		flags: []string{"config", "pipeline", "jobs", "outdir", "tui", "local"},
 	},
 	{
 		name:    "publish",
@@ -124,6 +129,7 @@ Cluster commands, on a host with client.yaml:
 var flagArgs = map[string]string{
 	"config": "FILE", "rebuild": "GLOB", "only": "GLOB", "outdir": "DIR",
 	"streamdir": "DIR", "to": "TARGET,...", "jobs": "N", "tui": "MODE",
+	"pipeline": "NAME",
 }
 
 // printFlags lists the named flags of fs, in order, as --name VALUE.

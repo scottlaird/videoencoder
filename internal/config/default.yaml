@@ -221,3 +221,21 @@ renditions:
 publish:
   to: []
   targets: {}
+
+# Profiles are overlays on these settings that pipeline stages encode
+# with: their renditions and tune settings merge in as another layer
+# would, and each of their encoders replaces the slot's encoder
+# entirely. A pipeline's stages run fastest first, each with a profile
+# and a set of renditions. See "Profiles and pipelines" in the README.
+#
+#   profiles:
+#     fast:
+#       encoders:
+#         av1: {preset: svtav1-p5, args: [-preset, "7", -pix_fmt, yuv420p10le]}
+#   pipelines:
+#     default:
+#       stages:
+#         - {name: fast, profile: fast, renditions: ["*-1080"], tune: true}
+#         - {name: full, tune: true}
+profiles: {}
+pipelines: {}

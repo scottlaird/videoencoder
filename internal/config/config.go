@@ -49,6 +49,10 @@ type Config struct {
 	// Presets are encoder settings that encoders can name. They're
 	// folded into the encoders that use them when a config is loaded.
 	Presets map[string]*Encoder `yaml:"presets"`
+	// Profiles are overlays that pipeline stages encode with.
+	Profiles map[string]*Profile `yaml:"profiles"`
+	// Pipelines are the stages that build the stream; see Pipeline.
+	Pipelines map[string]*Pipeline `yaml:"pipelines"`
 }
 
 // layer is the schema of a config file: a Config that may also define
@@ -277,6 +281,11 @@ type Rendition struct {
 	// an HDR source by an encoder that isn't SDR-only. HDR needs fewer
 	// bits than SDR at the same quality setting, so it's tuned apart.
 	HDR *RenditionHDR `yaml:"hdr"`
+	// Keep is "one" (the default) or "all". When stages of a pipeline
+	// both build a rendition's slot, the stream keeps one encode, the
+	// preferred stage's; with all, it keeps this rendition's encode
+	// beside the others, for experiments.
+	Keep string `yaml:"keep"`
 }
 
 // RenditionHDR holds a rendition's HDR settings. Unset fields follow
@@ -495,6 +504,9 @@ func (c *Config) Validate() error {
 		if r.Height == 0 {
 			return fmt.Errorf("rendition %q: height is required", name)
 		}
+		if r.Keep != "" && r.Keep != KeepOne && r.Keep != KeepAll {
+			return fmt.Errorf("rendition %q: keep must be %q or %q, not %q", name, KeepOne, KeepAll, r.Keep)
+		}
 		if _, err := ParseBitrate(r.Bitrate); err != nil {
 			return fmt.Errorf("rendition %q: %w", name, err)
 		}
@@ -507,7 +519,7 @@ func (c *Config) Validate() error {
 			}
 		}
 	}
-	return nil
+	return c.validatePipelines()
 }
 
 // ParseOffset parses a time into the video: seconds ("72.5"), seconds

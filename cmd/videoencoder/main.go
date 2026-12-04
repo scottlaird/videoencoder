@@ -61,6 +61,7 @@ type options struct {
 	prune      bool
 	rebuild    string // glob over slots, such as "*/av1-*"
 	only       string // glob over slots: build just these, without packaging
+	pipeline   string // "" for the default
 	globalPath string
 	tui        string // "auto", "on" or "off"
 	local      bool   // run here even if this host is a cluster client
@@ -92,6 +93,7 @@ func parseArgs(args []string, stderr io.Writer) (options, error) {
 	streamdir := fs.String("streamdir", "", "override streamdir: directory for the finished stream")
 	thumbnails := fs.Bool("thumbnails", true, "override thumbnails.enabled: add seek thumbnails to the stream")
 	fs.StringVar(&o.tui, "tui", "auto", `show progress in a terminal UI: "auto" when stderr is a terminal, "on" or "off"`)
+	fs.StringVar(&o.pipeline, "pipeline", "", `the pipeline to run, from the config's pipelines (default "default")`)
 	fs.BoolVar(&o.local, "local", false, "render on this host even if it's a cluster client (has client.yaml)")
 	jobs := fs.Int("jobs", 0, "override tune.jobs: anchor searches tune runs at once (0 for one per 8 CPU threads)")
 	if help {
@@ -274,7 +276,7 @@ func runOne(ctx context.Context, o options, d deps, it item) (err error) {
 	case "publish":
 		return publishTask(ctx, r, o.prune)
 	case "tune":
-		return tuneVideo(ctx, r, it.adHoc, d)
+		return tunePipeline(ctx, r, o.pipeline, it.adHoc, d)
 	}
 	// With --only the stream isn't updated, so there's nothing new to
 	// publish.
