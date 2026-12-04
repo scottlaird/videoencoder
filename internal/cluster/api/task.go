@@ -51,6 +51,8 @@ type Task struct {
 	// Partials are what the tool writes; the worker deletes them if it
 	// fails or is stopped.
 	Partials []string `json:"partials,omitempty"`
+	// Needs are the encoders and resources it needs.
+	Needs Needs `json:"needs"`
 }
 
 // Input is a file a task reads, and its size when it was planned.

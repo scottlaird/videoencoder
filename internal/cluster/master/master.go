@@ -68,6 +68,9 @@ type Master struct {
 type workerState struct {
 	api.Worker
 	polling int // lease requests outstanding
+	// pending is the open lease request, if any, updated as the
+	// worker's tasks end and free what they used.
+	pending *api.LeaseRequest
 }
 
 // connected reports whether w has talked to the master recently.
@@ -161,7 +164,7 @@ func (m *Master) hello(w http.ResponseWriter, r *http.Request, id pki.Identity) 
 		wk = &workerState{Worker: api.Worker{Name: id.Name, State: "ready"}}
 		m.workers[id.Name] = wk
 	}
-	wk.Version, wk.Facts, wk.Cost, wk.Roots = h.Version, h.Facts, h.Cost, orEmpty(h.Roots)
+	wk.Version, wk.Facts, wk.Cost, wk.Roots, wk.Caps = h.Version, h.Facts, h.Cost, orEmpty(h.Roots), h.Caps
 	if wk.Cost <= 0 {
 		wk.Cost = 1
 	}
@@ -207,6 +210,16 @@ func (m *Master) lease(w http.ResponseWriter, r *http.Request, id pki.Identity) 
 	}()
 	t := time.NewTimer(m.poll)
 	defer t.Stop()
+	m.mu.Lock()
+	wk.pending = &req
+	m.mu.Unlock()
+	defer func() {
+		m.mu.Lock()
+		if wk.pending == &req {
+			wk.pending = nil
+		}
+		m.mu.Unlock()
+	}()
 	for {
 		m.mu.Lock()
 		var l *api.Lease
@@ -214,7 +227,7 @@ func (m *Master) lease(w http.ResponseWriter, r *http.Request, id pki.Identity) 
 		if wait := m.leaseFrom.Sub(m.now()); wait > 0 {
 			graceOver = time.After(wait)
 		} else {
-			l = m.nextLocked(wk)
+			l = m.nextLocked(wk, req)
 		}
 		kick := m.kick
 		m.mu.Unlock()
@@ -282,12 +295,17 @@ func (m *Master) Workers() []api.Worker {
 		wk := m.workers[name]
 		w := wk.Worker
 		w.Connected = wk.connected(now)
+		w.Tasks = []api.Running{}
+		w.InUse = api.Resources{}
 		for _, ls := range m.leases {
 			if ls.current && ls.worker == name {
-				r := ls.running()
-				w.Task = &r
+				w.Tasks = append(w.Tasks, ls.running())
+				if ls.task != nil {
+					w.InUse = w.InUse.Add(ls.task.spec.Needs.Resources)
+				}
 			}
 		}
+		slices.SortFunc(w.Tasks, func(a, b api.Running) int { return a.Started.Compare(b.Started) })
 		out = append(out, w)
 	}
 	return out

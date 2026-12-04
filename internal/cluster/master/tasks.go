@@ -109,24 +109,35 @@ func (m *Master) kickLocked() {
 	m.kick = make(chan struct{})
 }
 
-// eligibleLocked reports whether worker w may run t.
-func (m *Master) eligibleLocked(t *task, w *workerState) bool {
+// canRunLocked reports whether worker w could run t at all: it maps
+// every root t uses and has every encoder and kind of device it needs.
+// A worker that reported no encoders is assumed to have them all.
+func canRunLocked(t *task, w *workerState) bool {
 	for _, r := range t.roots {
 		if !slices.Contains(w.Roots, r) {
 			return false
 		}
 	}
+	return len(w.Caps.Encoders) == 0 || t.spec.Needs.CanRun(w.Caps)
+}
+
+// eligibleLocked reports whether worker w, asking with req, may take t
+// now: it can run it, has room for it (or is idle, so a task bigger
+// than any worker still runs somewhere), and hasn't failed it before
+// unless no other connected worker can run it.
+func (m *Master) eligibleLocked(t *task, w *workerState, req api.LeaseRequest) bool {
+	if !canRunLocked(t, w) {
+		return false
+	}
+	if !req.Idle && !t.spec.Needs.Resources.Fits(req.Free) {
+		return false
+	}
 	if !t.exclude[w.Name] {
 		return true
 	}
-	// It failed here before: only if no other connected worker can
-	// take it.
 	now := m.now()
 	for _, o := range m.workers {
-		if o == w || t.exclude[o.Name] || !o.connected(now) {
-			continue
-		}
-		if !slices.ContainsFunc(t.roots, func(r string) bool { return !slices.Contains(o.Roots, r) }) {
+		if o != w && !t.exclude[o.Name] && o.connected(now) && canRunLocked(t, o) {
 			return false
 		}
 	}
@@ -134,8 +145,8 @@ func (m *Master) eligibleLocked(t *task, w *workerState) bool {
 }
 
 // nextLocked takes the first queued task w may run, and leases it.
-func (m *Master) nextLocked(w *workerState) *api.Lease {
-	i := slices.IndexFunc(m.queue, func(t *task) bool { return m.eligibleLocked(t, w) })
+func (m *Master) nextLocked(w *workerState, req api.LeaseRequest) *api.Lease {
+	i := slices.IndexFunc(m.queue, func(t *task) bool { return m.eligibleLocked(t, w, req) })
 	if i < 0 {
 		return nil
 	}
@@ -245,6 +256,7 @@ func (m *Master) complete(w http.ResponseWriter, r *http.Request, id pki.Identit
 		m.mu.Unlock()
 		return e
 	}
+	wasCurrent := ls.current
 	var stale []string
 	switch {
 	case ls.reported:
@@ -268,6 +280,9 @@ func (m *Master) complete(w http.ResponseWriter, r *http.Request, id pki.Identit
 			ls.ended = m.now()
 		}
 		stale = ls.partials
+	}
+	if wasCurrent {
+		m.releasedLocked(ls)
 	}
 	m.mu.Unlock()
 	if len(stale) > 0 {
@@ -297,6 +312,7 @@ func (m *Master) fail(w http.ResponseWriter, r *http.Request, id pki.Identity) *
 		return nil
 	}
 	ls.current, ls.ended, ls.reported = false, m.now(), true
+	defer m.releasedLocked(ls)
 	t := ls.task
 	if wk := m.workers[id.Name]; wk != nil {
 		wk.Failed++
@@ -505,4 +521,25 @@ func (m *Master) helloLeasesLocked(worker string, held []api.HeldLease, reply *a
 		}
 		reply.Adopt = append(reply.Adopt, h.ID)
 	}
+}
+
+// releasedLocked notes that ls has ended, freeing what it used, in its
+// worker's open lease request, so the request can take more work
+// before the worker asks again.
+func (m *Master) releasedLocked(ls *leaseState) {
+	wk := m.workers[ls.worker]
+	if wk == nil || wk.pending == nil {
+		return
+	}
+	if ls.task != nil {
+		wk.pending.Free = wk.pending.Free.Add(ls.task.spec.Needs.Resources)
+	}
+	idle := true
+	for _, o := range m.leases {
+		if o.current && o.worker == ls.worker {
+			idle = false
+		}
+	}
+	wk.pending.Idle = idle
+	m.kickLocked()
 }

@@ -118,6 +118,7 @@ func (r *Runner) task(args []string, total time.Duration) (api.Task, []output, e
 	if len(outs) == 0 {
 		return api.Task{}, nil, errors.New("an ffmpeg command with no partial outputs can't run on a worker")
 	}
+	spec.Needs = needsOf(args, func(a string) bool { return strings.Contains(a, marker) })
 	return spec, outs, nil
 }
 

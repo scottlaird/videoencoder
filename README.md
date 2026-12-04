@@ -766,6 +766,32 @@ Its inputs' sizes are checked first, so a wrong or stale mount fails
 before ffmpeg starts. A task names its tool, not a binary: workers run
 only `ffmpeg`, from `ffmpeg:` in `worker.yaml` or the `PATH`.
 
+When a worker starts, it lists the encoders its ffmpeg has, and runs a
+five-frame test encode of each hardware encoder (QSV, NVENC, VAAPI,
+VideoToolbox, AMF), since ffmpeg lists those whether or not the host
+has a device for them. The master sends a task only to a worker with
+every encoder it uses. `worker --check` prints what a host would offer.
+A worker runs several tasks at once, within a budget: by default its
+CPU threads and 80% of its memory, and for each hardware device, a
+number of sessions. The master estimates what each task needs from its
+ffmpeg command: the threads and memory each output's encoder takes at
+its height, and a session per hardware-encoded output. A task bigger
+than a worker's whole budget still runs on it when it's idle, so
+nothing waits forever. In `worker.yaml`:
+
+```yaml
+threads: 24          # leave some CPU for the host
+memory_gb: 48
+devices:             # only for more than one device of a kind, or to set sessions
+  - {kind: qsv, path: /dev/dri/renderD128, model: A310, sessions: 3}
+  - {kind: qsv, path: /dev/dri/renderD129, model: A310, sessions: 3}
+```
+
+Each task's hardware outputs share one device, the one with the most
+sessions free. Encoder arguments that name a device can say
+`{device}`, such as `args: [-qsv_device, "{device}", ...]`, and the
+worker fills in the device's path.
+
 Each attempt writes its own partial files, named for the worker and
 lease, so two attempts at one task never share a file. The worker
 heartbeats every 5 seconds. A lease with no heartbeat for 60 seconds is

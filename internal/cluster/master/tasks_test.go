@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/scottlaird/videoencoder/internal/cluster/api"
 	"github.com/scottlaird/videoencoder/internal/cluster/pki"
 	"github.com/scottlaird/videoencoder/internal/cluster/worker"
 	"github.com/scottlaird/videoencoder/internal/config"
@@ -29,25 +30,37 @@ func (c *testCluster) media() string {
 	return dir
 }
 
-// startWorker runs a worker named name that runs commands with exec.
-func (c *testCluster) startWorker(name string, exec worker.ExecFunc, hbEvery time.Duration) {
+// startWorker runs a worker named name that runs commands with exec,
+// and returns a function that stops it, as killing it would.
+// testBudget is a test worker's budget unless it sets its own.
+var testBudget = api.Resources{Threads: 16, MemoryGB: 16}
+
+func (c *testCluster) startWorker(name string, exec worker.ExecFunc, hbEvery time.Duration, configure ...func(*worker.Worker)) (stop func()) {
 	c.t.Helper()
 	own := c.issue(pki.Identity{Role: pki.RoleWorker, Name: name})
 	w := &worker.Worker{
 		Client: c.client(own), Own: own, Version: "v1", Facts: map[string]string{},
 		Paths: c.m.Paths, Tools: map[string]string{"ffmpeg": "ffmpeg"},
 		Exec: exec, HeartbeatEvery: hbEvery,
+		// A fixed budget, not the host's, so tests behave alike on a
+		// 4-CPU CI runner and a big desktop.
+		Caps: api.Caps{Budget: testBudget},
+	}
+	for _, f := range configure {
+		f(w)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { w.Run(ctx); close(done) }()
-	c.t.Cleanup(func() { cancel(); <-done })
+	stop = func() { cancel(); <-done }
+	c.t.Cleanup(stop)
 	waitFor(c.t, name+" to connect", func() bool {
 		c.m.mu.Lock()
 		defer c.m.mu.Unlock()
 		wk := c.m.workers[name]
 		return wk != nil && wk.polling > 0
 	})
+	return stop
 }
 
 // writeOutputs is a fake ffmpeg: it writes each partial output.
@@ -131,7 +144,7 @@ func TestRunnerRunsOnWorker(t *testing.T) {
 		t.Errorf("progress = %+v", reports)
 	}
 	mu.Unlock()
-	if ws := c.m.Workers(); len(ws) != 1 || ws[0].Finished != 1 || ws[0].Task != nil {
+	if ws := c.m.Workers(); len(ws) != 1 || ws[0].Finished != 1 || len(ws[0].Tasks) != 0 {
 		t.Errorf("Workers() = %+v", ws)
 	}
 }

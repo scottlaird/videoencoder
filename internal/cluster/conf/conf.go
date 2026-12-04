@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"go.yaml.in/yaml/v4"
+
+	"github.com/scottlaird/videoencoder/internal/cluster/api"
 )
 
 // File names, in Dir().
@@ -74,6 +76,15 @@ type Worker struct {
 	Heartbeat time.Duration `yaml:"heartbeat"`
 	// FFmpeg is the ffmpeg binary tasks run; default "ffmpeg" on PATH.
 	FFmpeg string `yaml:"ffmpeg"`
+	// Threads and MemoryGB are how much of the host tasks may use at
+	// once; the defaults are its CPU threads and 80% of its memory.
+	Threads  float64 `yaml:"threads"`
+	MemoryGB float64 `yaml:"memory_gb"`
+	// Devices are its hardware encoding devices, for hosts with more
+	// than one of a kind, or to set how many sessions each takes. A
+	// kind of hardware encoder that works but isn't listed gets one
+	// default device.
+	Devices []api.Device `yaml:"devices"`
 }
 
 // Client is client.yaml.
