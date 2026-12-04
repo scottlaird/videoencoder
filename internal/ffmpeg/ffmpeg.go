@@ -268,20 +268,54 @@ func (b *Batch) Add(j *Job) {
 }
 
 // Argv is the combined command line for every job in the batch.
+//
+// The global options in deviceOptions may appear in a job's Args, since
+// an encoder's arguments are where a config names its device, but
+// ffmpeg takes each only once: they're moved to just after the program
+// name, once for each distinct value.
 func (b *Batch) Argv() ([]string, error) {
 	if len(b.Jobs) == 0 {
 		return nil, nil
 	}
 	first := b.Jobs[0]
-	argv := slices.Clone(first.Base)
+	var global, outputs []string
 	for _, j := range b.Jobs {
 		if !slices.Equal(first.Base, j.Base) {
 			return nil, fmt.Errorf("can't batch %q with %q: base commands differ", j.Output, first.Output)
 		}
-		argv = append(argv, j.Args...)
-		argv = append(argv, j.writePath())
+		for i := 0; i < len(j.Args); i++ {
+			if a := j.Args[i]; deviceOptions[a] && i+1 < len(j.Args) {
+				if !hasPair(global, a, j.Args[i+1]) {
+					global = append(global, a, j.Args[i+1])
+				}
+				i++
+				continue
+			}
+			outputs = append(outputs, j.Args[i])
+		}
+		outputs = append(outputs, j.writePath())
 	}
+	argv := slices.Concat(first.Base[:1], global, first.Base[1:], outputs)
 	return argv, nil
+}
+
+// deviceOptions are ffmpeg's global options that set up hardware
+// devices, each taking a value.
+var deviceOptions = map[string]bool{
+	"-init_hw_device":   true,
+	"-filter_hw_device": true,
+	"-qsv_device":       true,
+	"-vaapi_device":     true,
+}
+
+// hasPair reports whether args holds opt followed by val.
+func hasPair(args []string, opt, val string) bool {
+	for i := 0; i+1 < len(args); i += 2 {
+		if args[i] == opt && args[i+1] == val {
+			return true
+		}
+	}
+	return false
 }
 
 // Run builds every job in the batch. Outputs appear under their final
