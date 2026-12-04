@@ -189,3 +189,24 @@ func TestUsageReported(t *testing.T) {
 		t.Errorf("usage = %+v, want some CPU and at least 100 KB", got)
 	}
 }
+
+func TestStopsGently(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs a shell")
+	}
+	// A command that, sent SIGTERM, notes it and exits.
+	mark := filepath.Join(t.TempDir(), "termed")
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() { time.Sleep(300 * time.Millisecond); cancel() }()
+	start := time.Now()
+	err := (ExecRunner{}).Run(ctx, []string{"/bin/sh", "-c", "trap 'touch " + mark + "; exit 1' TERM; while :; do sleep 0.1; done"})
+	if err == nil {
+		t.Fatal("Run() = nil after cancel")
+	}
+	if _, err := os.Stat(mark); err != nil {
+		t.Error("the command didn't get SIGTERM")
+	}
+	if d := time.Since(start); d > 5*time.Second {
+		t.Errorf("stopping took %v", d)
+	}
+}

@@ -150,6 +150,10 @@ const (
 	FailInput     = "input"     // an input is missing or changed: a bad mount
 	FailCancelled = "cancelled" // stopped because the master said cancel
 	FailLost      = "lost"      // stopped after MasterWait without the master
+	// FailDevice is a hardware encoder that failed to start or broke:
+	// the worker takes the device out of use for a while, and the task
+	// goes elsewhere without counting as a failure.
+	FailDevice = "device"
 )
 
 // Fail reports a lease that failed.

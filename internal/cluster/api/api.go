@@ -25,7 +25,30 @@ const (
 	PathLease   = "/v1/worker/lease"
 	PathRenew   = "/v1/renew"
 	PathWorkers = "/v1/workers"
+	// PathTasks + "{lease}/bounce" bounces one task.
+	PathTasks = "/v1/tasks/"
 )
+
+// Worker states.
+const (
+	WorkerReady    = "ready"
+	WorkerPaused   = "paused"   // takes no new work until resumed
+	WorkerDraining = "draining" // finishing its tasks, taking no more
+	WorkerDrained  = "drained"  // drained and idle: safe to restart
+)
+
+// CostRequest changes a worker's cost, at PathWorkers/{name}/cost.
+type CostRequest struct {
+	Cost float64 `json:"cost"`
+	// Save keeps it after the worker next says hello, and across
+	// master restarts.
+	Save bool `json:"save"`
+}
+
+// BounceReply lists the leases bounced.
+type BounceReply struct {
+	Bounced []string `json:"bounced"`
+}
 
 // LeasePoll is how long the master holds a lease request open before
 // answering 204 when it has nothing to hand out.
@@ -96,6 +119,9 @@ type LeaseRequest struct {
 	// bigger than its whole budget rather than leave it waiting
 	// forever.
 	Idle bool `json:"idle"`
+	// Quarantined are devices it has taken out of use for a while
+	// after they failed.
+	Quarantined []Device `json:"quarantined,omitempty"`
 }
 
 // RenewRequest asks for a new certificate for the caller's key.
@@ -119,7 +145,7 @@ type Worker struct {
 	LastSeen time.Time `json:"last_seen"`
 	// Since is when it last said hello.
 	Since time.Time `json:"since"`
-	State string    `json:"state"` // "ready", "paused" or "draining"
+	State string    `json:"state"` // WorkerReady, WorkerPaused, ...
 	Roots []string  `json:"roots"`
 	Caps  Caps      `json:"caps"`
 	// Tasks are what it's running, and how far each has got.
@@ -131,6 +157,8 @@ type Worker struct {
 	// typical 16-thread worker: 2 is twice as fast. Learned from the
 	// tasks it finishes, or estimated from its budget until then.
 	Speeds map[string]float64 `json:"speeds,omitempty"`
+	// Quarantined are devices it has taken out of use after failures.
+	Quarantined []Device `json:"quarantined,omitempty"`
 }
 
 // Running is a leased task, as clients and the status page see it.

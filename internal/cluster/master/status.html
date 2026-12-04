@@ -131,7 +131,8 @@ function render(st) {
       cell(f.cpus || "", "num"),
       cell(f.memory_gb ? f.memory_gb + " GB" : "", "num"),
       cell(f.ffmpeg || "none"),
-      cell(((w.caps || {}).devices || []).map((d) => d.kind + (d.model ? " " + d.model : "") + " ×" + d.sessions).join(", ") || "none"),
+      cell(((w.caps || {}).devices || []).map((d) => d.kind + (d.model ? " " + d.model : "") + " ×" + d.sessions +
+        ((w.quarantined || []).some((q) => q.kind === d.kind && (q.path || "") === (d.path || "")) ? " (out of use)" : "")).join(", ") || "none"),
       cell(inUse(w), "num"),
       cell((w.roots || []).join(", ") || "none"),
       cell(speeds(w.speeds)),

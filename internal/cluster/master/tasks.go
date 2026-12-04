@@ -29,12 +29,15 @@ type task struct {
 	roots    []string
 	progress func(api.Heartbeat)
 
-	lease     *leaseState // the current lease; nil while queued
-	failures  int
-	exclude   map[string]bool // workers it failed on
-	lastFail  string
-	cancelled bool
-	done      chan taskResult // gets one result
+	lease    *leaseState // the current lease; nil while queued
+	failures int
+	// deviceFailures are failures blamed on a device, which don't
+	// count until there have been maxAttempts of them.
+	deviceFailures int
+	exclude        map[string]bool // workers it failed on
+	lastFail       string
+	cancelled      bool
+	done           chan taskResult // gets one result
 }
 
 type taskResult struct {
@@ -119,7 +122,19 @@ func canRunLocked(t *task, w *workerState) bool {
 			return false
 		}
 	}
-	return len(w.Caps.Encoders) == 0 || t.spec.Needs.CanRun(w.Caps)
+	return len(w.Caps.Encoders) == 0 || t.spec.Needs.CanRun(w.usableCaps())
+}
+
+// usableCaps are w's caps without the devices it has quarantined.
+func (w *workerState) usableCaps() api.Caps {
+	if len(w.quarantined) == 0 {
+		return w.Caps
+	}
+	c := w.Caps
+	c.Devices = slices.DeleteFunc(slices.Clone(c.Devices), func(d api.Device) bool {
+		return slices.ContainsFunc(w.quarantined, func(q api.Device) bool { return q.Kind == d.Kind && q.Path == d.Path })
+	})
+	return c
 }
 
 // eligibleLocked reports whether worker w, asking with req, may take t
@@ -138,7 +153,7 @@ func (m *Master) eligibleLocked(t *task, w *workerState, req api.LeaseRequest) b
 	}
 	now := m.now()
 	for _, o := range m.workers {
-		if o != w && !t.exclude[o.Name] && o.connected(now) && canRunLocked(t, o) {
+		if o != w && !t.exclude[o.Name] && o.available(now) && canRunLocked(t, o) {
 			return false
 		}
 	}
@@ -162,7 +177,7 @@ func (m *Master) preferredLocked(t *task, w *workerState) bool {
 	now := m.now()
 	mine := m.secondsLocked(w, t.spec.Work) * w.Cost
 	for _, o := range m.workers {
-		if o == w || t.exclude[o.Name] || !o.connected(now) || !canRunLocked(t, o) {
+		if o == w || t.exclude[o.Name] || !o.available(now) || !canRunLocked(t, o) {
 			continue
 		}
 		theirs := m.freeInLocked(o, t, now) + m.secondsLocked(o, t.spec.Work)*o.Cost
@@ -203,6 +218,9 @@ func (m *Master) freeInLocked(o *workerState, t *task, now time.Time) float64 {
 // nextLocked takes the first queued task w may run, and should rather
 // than leave for a better worker, and leases it.
 func (m *Master) nextLocked(w *workerState, req api.LeaseRequest) *api.Lease {
+	if w.paused || w.draining {
+		return nil
+	}
 	i := slices.IndexFunc(m.queue, func(t *task) bool { return m.eligibleLocked(t, w, req) && m.preferredLocked(t, w) })
 	if i < 0 {
 		return nil
@@ -394,6 +412,14 @@ func (m *Master) fail(w http.ResponseWriter, r *http.Request, id pki.Identity) *
 	case t.cancelled:
 		// RunTask has already returned.
 	case f.Class == api.FailLost:
+		m.requeueLocked(t)
+	case f.Class == api.FailDevice && t.deviceFailures < maxAttempts:
+		// The worker has taken the device out of use; it's probably not
+		// the task's fault. Try another worker if there is one. Past a
+		// few of these, they count, in case it is.
+		t.deviceFailures++
+		t.exclude[id.Name] = true
+		t.lastFail = describeFailure(id.Name, f)
 		m.requeueLocked(t)
 	default:
 		t.failures++

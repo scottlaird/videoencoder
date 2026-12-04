@@ -2,6 +2,11 @@
 
 package ffmpeg
 
-import "os"
+import (
+	"os"
+	"os/exec"
+)
 
 func peakRSS(*os.ProcessState) int64 { return 0 }
+
+func stopGently(*exec.Cmd) {}
