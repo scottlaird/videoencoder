@@ -24,6 +24,9 @@ type RenditionUpdate struct {
 	// TunedFor, if not "", is written as the rendition's tuned_for:
 	// the codec Quality is for.
 	TunedFor string
+	// Profile, if not "", writes the values under that profile's
+	// renditions, profiles.<name>.renditions, rather than the video's.
+	Profile string
 }
 
 // UpdateSidecar writes updates into the sidecar at path, keeping its
@@ -61,8 +64,13 @@ func UpdateSidecar(path string, sources map[string]string, updates []RenditionUp
 			setScalar(m, l, sources[l], "!!str")
 		}
 	}
-	renditions := child(root, "renditions")
 	for _, u := range updates {
+		var renditions *yaml.Node
+		if u.Profile != "" {
+			renditions = child(child(child(root, "profiles"), u.Profile), "renditions")
+		} else {
+			renditions = child(root, "renditions")
+		}
 		r := child(renditions, u.Name)
 		if u.TunedFor != "" {
 			setScalar(r, "tuned_for", u.TunedFor, "!!str")

@@ -42,6 +42,8 @@ var namedMaps = map[string]bool{
 	"renditions":      true,
 	"videos":          true,
 	"publish.targets": true,
+	"profiles":        true,
+	"pipelines":       true,
 }
 
 // mergeInto merges mapping src into mapping dst, found at path (""
@@ -50,7 +52,7 @@ var namedMaps = map[string]bool{
 // rendition; anywhere else it changes nothing, so a bare "tune:" left
 // in a file keeps the inherited settings rather than erasing them.
 // Every value taken from src is annotated with label as a line
-// comment. Deletions are recorded in deleted, if it's not nil, as
+// comment, or with label "", keeps the comments it has. Deletions are recorded in deleted, if it's not nil, as
 // "path.key", such as "encoders.h264".
 func mergeInto(dst, src *yaml.Node, label, path string, deleted map[string]bool) {
 	for i := 0; i+1 < len(src.Content); i += 2 {
@@ -81,7 +83,10 @@ func mergeInto(dst, src *yaml.Node, label, path string, deleted map[string]bool)
 			mergeInto(dst.Content[at+1], val, label, sub, deleted)
 		default:
 			k := &yaml.Node{Kind: yaml.ScalarNode, Tag: key.Tag, Value: key.Value}
-			v := annotate(clean(val), label)
+			v := copyNode(val)
+			if label != "" {
+				v = annotate(clean(val), label)
+			}
 			if at >= 0 {
 				dst.Content[at], dst.Content[at+1] = k, v
 			} else {

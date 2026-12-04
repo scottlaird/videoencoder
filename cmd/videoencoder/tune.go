@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"log/slog"
@@ -17,6 +18,40 @@ import (
 	"github.com/scottlaird/videoencoder/internal/tune"
 )
 
+// tunePipeline tunes r for the pipeline named name: each stage that
+// says tune: true, under its profile. A video with no pipelines in its
+// config, or none named "default" when name is "", is tuned as it is.
+func tunePipeline(ctx context.Context, r *config.Resolved, name string, adHoc bool, d deps) error {
+	if _, ok := r.Pipelines[config.DefaultPipeline]; !ok && name == "" {
+		return tuneVideo(ctx, r, nil, adHoc, d)
+	}
+	p, err := r.Pipeline(name)
+	if err != nil {
+		return err
+	}
+	tuned := false
+	for _, s := range p.Stages {
+		if !s.Tune {
+			continue
+		}
+		tuned = true
+		rp, err := r.WithProfile(s.Profile)
+		if err != nil {
+			return err
+		}
+		if s.Profile != "" {
+			fmt.Fprintf(d.stdout, "# %s: stage %s, profile %s\n", r.Name, s.Name, s.Profile)
+		}
+		if err := tuneVideo(ctx, rp, s, adHoc, d); err != nil {
+			return fmt.Errorf("stage %s: %w", s.Name, err)
+		}
+	}
+	if !tuned {
+		return fmt.Errorf("no stage of pipeline %q says tune: true", cmp.Or(name, config.DefaultPipeline))
+	}
+	return nil
+}
+
 // tuneVideo searches for r's rendition qualities on a sample and writes
 // them into its sidecar. Bitrates are written for renditions whose
 // encoder caps bitrate, since there the bitrate sets the cap.
@@ -25,7 +60,10 @@ import (
 // on the SDR source, HDR (written as hdr.quality) on the HDR one. With
 // only an HDR source, SDR-only encoders' renditions are tuned on it,
 // tone-mapped as a render would make them.
-func tuneVideo(ctx context.Context, r *config.Resolved, adHoc bool, d deps) error {
+//
+// With a stage, only its renditions are tuned. Qualities are written
+// for r's profile, if it has one.
+func tuneVideo(ctx context.Context, r *config.Resolved, stage *config.Stage, adHoc bool, d deps) error {
 	var vds []probe.VideoData
 	for _, l := range r.SourceLabels() {
 		vd, err := d.prober.Probe(ctx, r.Sources[l])
@@ -59,6 +97,9 @@ func tuneVideo(ctx context.Context, r *config.Resolved, adHoc bool, d deps) erro
 		p := pass{label: r.SourceLabels()[i], vd: vds[i]}
 		isHDR := vds[i].Tone() == probe.HDR
 		for _, t := range ladder.Filter(vds[i]) {
+			if stage != nil && !stage.Matches(t.Name) {
+				continue
+			}
 			rd := r.Renditions[t.Name]
 			skip := ""
 			switch {
@@ -123,7 +164,7 @@ func tuneVideo(ctx context.Context, r *config.Resolved, adHoc bool, d deps) erro
 		}
 		fmt.Fprintf(d.stdout, "# %s: tuned on %s of %s\n", r.Name, strings.Join(ranges, " and "), p.label)
 		for i, res := range results {
-			u := config.RenditionUpdate{Name: res.Rendition, Quality: res.Quality, HDR: res.HDR, TunedFor: p.targets[i].Encoder.Codec}
+			u := config.RenditionUpdate{Name: res.Rendition, Quality: res.Quality, HDR: res.HDR, TunedFor: p.targets[i].Encoder.Codec, Profile: r.Profile}
 			if p.targets[i].Encoder.CapBitrate {
 				u.Bitrate = tune.FormatBitrate(res.Bitrate)
 			}

@@ -25,6 +25,7 @@ import (
 	"github.com/scottlaird/videoencoder/internal/probe"
 	"github.com/scottlaird/videoencoder/internal/progress"
 	"github.com/scottlaird/videoencoder/internal/videolock"
+	"go.yaml.in/yaml/v4"
 )
 
 func TestForced(t *testing.T) {
@@ -95,6 +96,8 @@ func TestParseArgs(t *testing.T) {
 		{args: []string{"--nope"}, wantErr: true},
 		{args: []string{"plan", "--only", "av1-*"}, mode: "plan", paths: []string{"."}, overrides: map[string]any{}},
 		{args: []string{"tune", "--only", "av1-*"}, wantErr: true},
+		{args: []string{"tune", "--pipeline", "web"}, mode: "tune", paths: []string{"."}, overrides: map[string]any{}},
+		{args: []string{"--pipeline", "web"}, wantErr: true}, // not yet for render
 	}
 	for _, tt := range tests {
 		got, err := parseArgs(tt.args, io.Discard)
@@ -646,6 +649,63 @@ func TestSilentSource(t *testing.T) {
 	}
 	if m, _ := filepath.Glob(filepath.Join(stream, "audio.*")); len(m) != 0 {
 		t.Errorf("silent video has audio outputs %q", m)
+	}
+}
+
+// TestTunePipelineEndToEnd tunes a pipeline's tune stages under their
+// profiles, writing each profile's qualities apart.
+func TestTunePipelineEndToEnd(t *testing.T) {
+	requireTools(t, "ffmpeg", "ffprobe", "packager")
+	dir := t.TempDir()
+	src := filepath.Join(dir, "clip.mov")
+	makeClip(t, src)
+	if err := os.WriteFile(filepath.Join(dir, "videoencoder.yaml"), []byte(`
+tune: {ranges: [{start: 0s, duration: 1s}], target_vmaf: 90}
+encoders: {h264: null, h265: null}
+renditions: {av1-480: null, av1-720: null, av1-1080: null, av1-1440: null, av1-2160: null, av1-3240: null,
+  av1-4320: null, av1-120: {encoder: av1, height: 120}, av1-240: {encoder: av1, height: 240}}
+profiles:
+  fast:
+    encoders:
+      av1: {preset: svtav1-p5, args: [-preset, "10", -pix_fmt, yuv420p10le]}
+pipelines:
+  default:
+    stages:
+      - {name: fast, profile: fast, renditions: [av1-240], tune: true}
+      - {name: full}
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	o, err := parseArgs([]string{"tune", "--config", "", src}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	d, _ := testDeps(&out)
+	if err := run(context.Background(), o, d); err != nil {
+		t.Fatalf("tune: %v\n%s", err, out.String())
+	}
+	sidecar, err := os.ReadFile(filepath.Join(dir, "clip"+config.SidecarSuffix))
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out.String())
+	}
+	var sc struct {
+		Profiles   map[string]config.Profile    `yaml:"profiles"`
+		Renditions map[string]*config.Rendition `yaml:"renditions"`
+	}
+	if err := yaml.Unmarshal(sidecar, &sc); err != nil {
+		t.Fatal(err)
+	}
+	if r := sc.Profiles["fast"].Renditions["av1-240"]; r == nil || r.TunedFor != "libsvtav1" || r.Quality == 0 {
+		t.Errorf("fast's av1-240 = %+v, want a tuned quality:\n%s", r, sidecar)
+	}
+	if len(sc.Renditions) != 0 || len(sc.Profiles["fast"].Renditions) != 1 {
+		t.Errorf("tuned more than the fast stage's av1-240:\n%s", sidecar)
+	}
+
+	o.pipeline = "nope"
+	if err := run(context.Background(), o, d); err == nil || !strings.Contains(err.Error(), `no pipeline "nope"`) {
+		t.Errorf("tune --pipeline nope = %v", err)
 	}
 }
 

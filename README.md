@@ -650,6 +650,70 @@ Delete the file to start over.
 VMAF 95 is a demanding target. Very noisy footage, such as falling
 snow, can look fine at 90 for a fraction of the bits.
 
+## Profiles and pipelines
+
+A pipeline builds a video's stream in stages, fastest first: say a
+quick stage of three heights with fast encoders that can be published
+within minutes, then a full stage of every height with slow ones. Each
+stage names a profile, an overlay on the video's config with the
+encoders that stage uses:
+
+```yaml
+profiles:
+  fast:
+    encoders:
+      h264: {preset: x264-faster}
+      h265: {codec: hevc_qsv, quality: 25}
+      av1:  {preset: svtav1-p5, args: [-preset, "7", -pix_fmt, yuv420p10le]}
+  full:
+    encoders:
+      h264: {preset: x264-faster, args: [-preset, slow, -pix_fmt, yuv420p, -profile:v, high]}
+      av1:  {preset: svtav1-p5, args: [-preset, "2", -pix_fmt, yuv420p10le]}
+pipelines:
+  default:
+    stages:
+      - {name: fast, profile: fast, renditions: ["*-480", "*-1080", "*-2160"], tune: true}
+      - {name: full, profile: full, tune: true}
+```
+
+A profile's `renditions` and `tune` merge into the video's settings as
+another layer would, so a profile can add, change or drop (with
+`null`) renditions, or aim at another `target_vmaf`. Its `encoders` are
+different: each replaces the video's encoder of that name entirely,
+rather than merging with it, since a fast stage's `hevc_qsv` shares
+none of the full stage's `libx265` options. The renditions of a
+replaced encoder drop their own `quality` and `tuned_for`, because a
+quality chosen for one encoder means nothing to another; they take the
+profile encoder's quality until tuned.
+
+A stage has:
+
+- `name`, unique in its pipeline.
+- `profile`, or none to encode with the video's own settings.
+- `renditions`, globs over rendition names; unset means every one.
+- `tune: true` to tune the stage's renditions under its profile.
+- `publish`, true unless set to false: publish when the stage is done.
+- `after`, an earlier stage this one waits for.
+- `preference`, which stage's encode the stream keeps when two build
+  the same rendition; by default its position, so later stages win.
+
+`videoencoder tune` tunes each stage that says `tune: true`, under its
+profile, and writes a profile's qualities to the sidecar under
+`profiles.<name>.renditions`, so each stage keeps its own:
+
+```yaml
+profiles:
+  fast:
+    renditions:
+      h265-1080:
+        tuned_for: hevc_qsv
+        quality: 23 # tuned 2026-12-04: VMAF 95.1 (target 95)
+```
+
+`--pipeline` picks a pipeline; the default is the one named `default`.
+A config without one has an implied single stage of every rendition
+with the video's own settings, and `tune` works as before.
+
 ## Publishing
 
 With `publish.to` set, each render ends by copying the stream to the
