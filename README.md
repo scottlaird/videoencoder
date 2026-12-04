@@ -683,7 +683,9 @@ and CORS headers that allow your site's origin and the `Range` header.
 ## Cluster (in progress)
 
 videoencoder is growing a mode where one host, the master, hands encodes
-to several workers sharing storage. So far only enrollment exists:
+to several workers sharing storage. So far there's enrollment, a master
+that workers connect to, and status; the master has no work to hand out
+yet.
 
 ```
 videoencoder cluster init --addr scottdesk.internal,10.0.0.72   # on the master, once
@@ -703,6 +705,31 @@ master signs, the CA, and `worker.yaml` or `client.yaml` with the
 master's address. After that, hosts talk to the master over mutual TLS;
 ssh isn't used again. `remove` revokes a host's certificates, and the
 master refuses them from its next handshake.
+
+```
+videoencoder master                 # on the master; usually a service
+videoencoder worker                 # on each worker; usually a service
+videoencoder worker --check         # what this worker would report
+videoencoder workers                # on a client: the master's view of its workers
+```
+
+Workers never listen. Each dials the master, says hello, and keeps a
+request for work open, reconnecting with backoff if the master goes
+away. Workers and clients renew their certificates over the same
+connection when two thirds of their life has passed, and the master
+renews its own. Every key and certificate is ML-DSA-65, and the API's
+TLS 1.3 key exchange is pinned to the X25519MLKEM768 hybrid, so nothing
+in the cluster depends on classical signatures or key exchange alone.
+
+The master also serves a read-only status page on port 8480 (in
+`master.yaml`, `status: {listen: "127.0.0.1:8480"}` moves it, `""` turns
+it off, and `tls: true` serves it over HTTPS). It needs no certificate,
+since it can't change anything: it's a separate listener with none of
+the API's handlers, answering only `GET /`, `/status.json` and
+`/events`. With `tls: true` it presents the master's ML-DSA
+certificate from the cluster's private CA, which browsers won't trust,
+and most can't verify at all yet; plain HTTP is the default for that
+reason.
 
 ## encbench
 

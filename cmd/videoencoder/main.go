@@ -694,16 +694,30 @@ func printPlan(ctx context.Context, r *config.Resolved, d deps, only string) err
 	return nil
 }
 
+// clusterCommands are the commands for running and using a cluster,
+// which take their own flags.
+var clusterCommands = map[string]bool{"cluster": true, "master": true, "worker": true, "workers": true}
+
 func main() {
-	if len(os.Args) > 1 && os.Args[1] == "cluster" {
+	if len(os.Args) > 1 && clusterCommands[os.Args[1]] {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-		err := runCluster(ctx, os.Args[2:], os.Stdin, os.Stdout, os.Stderr)
+		var err error
+		switch args := os.Args[2:]; os.Args[1] {
+		case "cluster":
+			err = runCluster(ctx, args, os.Stdin, os.Stdout, os.Stderr)
+		case "master":
+			err = runMaster(ctx, args, os.Stderr)
+		case "worker":
+			err = runWorker(ctx, args, os.Stdout, os.Stderr)
+		case "workers":
+			err = runWorkers(ctx, args, os.Stdout, os.Stderr)
+		}
 		stop()
 		if errors.Is(err, flag.ErrHelp) {
 			os.Exit(0)
 		}
 		if err != nil {
-			fmt.Fprintln(os.Stderr, "videoencoder cluster:", err)
+			fmt.Fprintf(os.Stderr, "videoencoder %s: %v\n", os.Args[1], err)
 			os.Exit(1)
 		}
 		return
