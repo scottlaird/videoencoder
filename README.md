@@ -910,6 +910,27 @@ sessions free. Encoder arguments that name a device can say
 `{device}`, such as `args: [-qsv_device, "{device}", ...]`, and the
 worker fills in the device's path.
 
+A device's `model` names its class, `kind/model`, such as `qsv/A310`
+(or just `qsv` without a model), and tuning pins hardware encoders to
+a class, since another generation of the same kind may encode
+differently at the same quality setting. A tune on the cluster runs a
+hardware encoder's trials only on the class the connected workers have
+the most sessions of, keeps those trials apart from other classes' in
+`tune-results.csv`, and records the class in `tuned_for`:
+
+```yaml
+h265-1080:
+  tuned_for: hevc_qsv qsv/A310
+  quality: 23 # tuned 2026-12-04: VMAF 95.1 (target 95)
+```
+
+Renders using that quality run only on `qsv/A310` devices. When no
+connected worker has the class any more, or a hardware quality was
+tuned without one (by a local `videoencoder tune`), a render on the
+cluster counts it as untuned, so a `tune: true` stage tunes it again.
+Software encoders aren't pinned: the ffmpeg version in their trials'
+key already covers what matters. A local render ignores pins.
+
 The master learns how fast each worker is. Every task carries an
 estimate of its work: decoding its input plus each output's encode,
 from the input's size and length and rough speeds per encoder family

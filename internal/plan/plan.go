@@ -40,6 +40,9 @@ type Target struct {
 	// that's unknown.
 	Segment time.Duration
 	GOP     uint64
+	// Pin is the class of device its quality was tuned on, for a
+	// hardware encoder tuned on a cluster: its jobs' Pin.
+	Pin string
 }
 
 // ForHDR returns t as it encodes an HDR source to HDR, with its HDR
@@ -77,6 +80,7 @@ func FromConfig(c *config.Config) (Targets, error) {
 			HDRQuality:  r.HDRQuality(),
 			HDRBitrate:  hdrBitrate,
 			Segment:     c.Segment(),
+			Pin:         r.TunedDevice(),
 		})
 	}
 	return t, nil
@@ -231,7 +235,9 @@ func (t *Target) Job(src Source, outdir string, toneMap bool) *ffmpeg.Job {
 	}
 	args = append(args, t.Args...)
 	args = append(args, "-an")
-	return newJob(src, outdir, src.Label+"/"+t.Name, t.Name+"."+src.Label, ".mp4", args)
+	j := newJob(src, outdir, src.Label+"/"+t.Name, t.Name+"."+src.Label, ".mp4", args)
+	j.Pin = t.Pin
+	return j
 }
 
 // SeekThumbnailJob writes src's seek-thumbnail tiles into a

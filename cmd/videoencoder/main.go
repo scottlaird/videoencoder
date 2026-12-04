@@ -162,9 +162,13 @@ type deps struct {
 	// chains, if set, runs tune's references and trials, on a cluster's
 	// workers; otherwise they run here, with exec.
 	chains ffmpeg.ChainRunner
-	prober probe.Prober
-	stdout io.Writer
-	paths  config.Paths // this host's logical roots
+	// classes, if set, lists the classes of device the cluster's workers
+	// can run a hardware encoder on (see master.DeviceClasses), so tune
+	// pins hardware encoders to one.
+	classes func(codec string) []string
+	prober  probe.Prober
+	stdout  io.Writer
+	paths   config.Paths // this host's logical roots
 	// rebuiltSince, if set, is when the run's --rebuild was first
 	// asked for; outputs written since then count as rebuilt.
 	rebuiltSince time.Time
@@ -845,7 +849,7 @@ func printPlan(ctx context.Context, r *config.Resolved, d deps, o options) error
 		}
 		fmt.Fprintln(w, "):")
 		if st.stage.Tune {
-			stale, err := staleTunes(st.r, st.stage)
+			stale, err := staleTunes(st.r, st.stage, d)
 			if err != nil {
 				return err
 			}

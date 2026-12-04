@@ -31,6 +31,22 @@ type Device struct {
 	Sessions int `json:"sessions" yaml:"sessions"`
 }
 
+// Class is the device's class, what a tuned quality is pinned to: its
+// kind and model, such as "qsv/A310", or its kind alone without a
+// model. Devices of one class encode alike.
+func (d Device) Class() string {
+	if d.Model == "" {
+		return d.Kind
+	}
+	return d.Kind + "/" + d.Model
+}
+
+// ClassKind is the kind of device in class.
+func ClassKind(class string) string {
+	kind, _, _ := strings.Cut(class, "/")
+	return kind
+}
+
 // Resources are amounts of CPU, memory and device sessions: a worker's
 // budget, what it has free, or what a task needs.
 type Resources struct {
@@ -97,6 +113,9 @@ type Needs struct {
 	// Resources it's expected to use: an estimate, since nothing
 	// enforces it.
 	Resources Resources `json:"resources"`
+	// Pin, if set, is the class of device its hardware encoder must
+	// use (see Device.Class): the one its quality was tuned on.
+	Pin string `json:"pin,omitempty"`
 }
 
 // CanRun reports whether a worker with caps has every encoder n uses
@@ -108,11 +127,16 @@ func (n Needs) CanRun(caps Caps) bool {
 		}
 	}
 	for kind := range n.Resources.Sessions {
-		if !slices.ContainsFunc(caps.Devices, func(d Device) bool { return d.Kind == kind }) {
+		if !slices.ContainsFunc(caps.Devices, func(d Device) bool { return d.Kind == kind && n.Allows(d) }) {
 			return false
 		}
 	}
 	return true
+}
+
+// Allows reports whether n's pin lets it use d.
+func (n Needs) Allows(d Device) bool {
+	return n.Pin == "" || ClassKind(n.Pin) != d.Kind || d.Class() == n.Pin
 }
 
 // VMAF is listed among a worker's encoders when its ffmpeg has the

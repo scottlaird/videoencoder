@@ -881,3 +881,61 @@ func TestTuneChains(t *testing.T) {
 		}
 	}
 }
+
+// A hardware encoder is tuned on the class of device DeviceClass
+// picks: its trials are pinned there, its results name it, and its
+// cached trials are kept apart from another class's.
+func TestTuneDeviceClass(t *testing.T) {
+	qsv := config.Encoder{Codec: "hevc_qsv", QualityFlag: "-crf"}
+	targets := plan.Targets{
+		{Name: "h265-480", EncoderName: "h265", Encoder: qsv, Width: 852, Height: 480, Quality: 28},
+		{Name: "h265-720", EncoderName: "h265", Encoder: qsv, Width: 1280, Height: 720, Quality: 28},
+		{Name: "h265-1080", EncoderName: "h265", Encoder: qsv, Width: 1920, Height: 1080, Quality: 28},
+	}
+	vd := probe.VideoData{Width: 1920, Height: 1080, ColorTransfer: "bt709"}
+	src := source(t)
+	results := filepath.Join(t.TempDir(), "tune-results.csv")
+	tuneOn := func(class string) ([]Result, *fakeChains) {
+		t.Helper()
+		f := &fakeFFmpeg{encodes: map[string]int{}, quality: map[string]float64{}, height: map[string]uint64{}}
+		chains := &fakeChains{f: f}
+		tu := &Tuner{Exec: f, Prober: fakeProber{}, Threads: 1, Chains: chains, Results: results,
+			DeviceClass: func(codec string) (string, error) {
+				if codec != "hevc_qsv" {
+					t.Errorf("DeviceClass(%q)", codec)
+				}
+				return class, nil
+			}}
+		res, err := tu.Tune(context.Background(), tuneConfig(), src, vd, targets, t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res, chains
+	}
+	res, chains := tuneOn("qsv/A310")
+	for _, r := range res {
+		if r.Device != "qsv/A310" {
+			t.Errorf("%s: device %q, want qsv/A310", r.Rendition, r.Device)
+		}
+	}
+	trials := 0
+	for _, ch := range chains.chains {
+		if len(ch.Cmds) == 2 {
+			trials++
+			if ch.Pin != "qsv/A310" {
+				t.Errorf("trial %s pinned to %q", ch.Label, ch.Pin)
+			}
+		}
+	}
+	if trials == 0 {
+		t.Fatal("no trials")
+	}
+	// The same class again takes every trial from the cache; another
+	// class runs its own.
+	if _, again := tuneOn("qsv/A310"); len(again.chains) != 0 {
+		t.Errorf("a second tune on qsv/A310 ran %d chains", len(again.chains))
+	}
+	if _, other := tuneOn("qsv/B580"); len(other.chains) == 0 {
+		t.Error("a tune on qsv/B580 reused qsv/A310's trials")
+	}
+}

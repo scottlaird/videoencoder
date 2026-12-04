@@ -180,3 +180,33 @@ renditions:
 		t.Errorf("sidecar =\n%s\nwant\n%s", data, want)
 	}
 }
+
+// tuned_for may name the class of device a quality was tuned on.
+func TestTunedForDevice(t *testing.T) {
+	dir := t.TempDir()
+	write(t, filepath.Join(dir, "v"+SidecarSuffix), `
+sources: {main: v.mov}
+encoders: {h265: {codec: hevc_qsv, quality_flag: -global_quality, quality: 25}}
+renditions:
+  h265-1080: {quality: 23, tuned_for: hevc_qsv qsv/A310}
+  h265-720: {quality: 24, tuned_for: hevc_qsv}
+`)
+	r, err := (&Loader{}).Load(Video{Name: "v", Dir: dir})
+	if err != nil {
+		t.Fatalf("Load() = %v", err)
+	}
+	if rd := r.Renditions["h265-1080"]; rd.TunedCodec() != "hevc_qsv" || rd.TunedDevice() != "qsv/A310" {
+		t.Errorf("h265-1080 tuned for %q on %q", rd.TunedCodec(), rd.TunedDevice())
+	}
+	if rd := r.Renditions["h265-720"]; rd.TunedCodec() != "hevc_qsv" || rd.TunedDevice() != "" {
+		t.Errorf("h265-720 tuned for %q on %q", rd.TunedCodec(), rd.TunedDevice())
+	}
+	write(t, filepath.Join(dir, "v"+SidecarSuffix), `
+sources: {main: v.mov}
+renditions:
+  h265-1080: {quality: 23, tuned_for: hevc_qsv qsv/A310}
+`)
+	if _, err := (&Loader{}).Load(Video{Name: "v", Dir: dir}); err == nil || !strings.Contains(err.Error(), "tuned for hevc_qsv, but encoder") {
+		t.Errorf("tuned for hevc_qsv, encoded with libx265: Load() = %v", err)
+	}
+}

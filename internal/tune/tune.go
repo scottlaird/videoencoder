@@ -40,6 +40,9 @@ type Result struct {
 	// HDR is set when Quality and Bitrate are for the rendition's HDR
 	// encodes (see config.RenditionHDR).
 	HDR bool
+	// Device is the class of device the quality was tuned on, for a
+	// hardware encoder pinned by DeviceClass; "" otherwise.
+	Device string
 }
 
 // Tuner runs the sample encodes and scorings.
@@ -64,6 +67,12 @@ type Tuner struct {
 	// trial's encode and scoring together, so the encode stays where
 	// it's scored. The samples are still cut here, with Exec.
 	Chains ffmpeg.ChainRunner
+	// DeviceClass, if set, says which class of device a hardware
+	// encoder's trials run on (see ffmpeg.Chain.Pin), or "" for a
+	// software encoder, whose trials run anywhere. Another device may
+	// encode differently, so a hardware encoder is tuned on one class,
+	// which its results name, and its trials are kept by class.
+	DeviceClass func(codec string) (string, error)
 	// TaskPrefix goes before the names of the tasks it reports, to tell
 	// apart the tunes of a pipeline's stages.
 	TaskPrefix string
@@ -133,6 +142,7 @@ func (tu *Tuner) Tune(ctx context.Context, r *config.Resolved, src string, vd pr
 		toneMap   bool
 		prefilter string
 		bitrate   float64
+		device    string
 	}
 	var anchors []*anchor
 	byEnc := Anchors(targets, r.Tune.Anchors, scorer)
@@ -166,6 +176,12 @@ func (tu *Tuner) Tune(ctx context.Context, r *config.Resolved, src string, vd pr
 			if id := model.ID(); id != "" {
 				scorer += " " + id
 			}
+			device := ""
+			if tu.DeviceClass != nil {
+				if device, err = tu.DeviceClass(t.Encoder.Codec); err != nil {
+					return nil, fmt.Errorf("tuning %s: %w", t.Name, err)
+				}
+			}
 			var judged []judging
 			for _, c := range clips {
 				ref := tu.reference(c.refs, vd, t, toneMap, c.dir)
@@ -173,10 +189,10 @@ func (tu *Tuner) Tune(ctx context.Context, r *config.Resolved, src string, vd pr
 				judged = append(judged, judging{clip: c, ref: ref, key: trialKey{
 					source: sourceID, start: c.Start, duration: c.Duration,
 					reference: fmt.Sprintf("%dx%d tonemap=%v %s", ref.width, ref.height, toneMap, ref.transfer),
-					prefilter: prefilter, ffmpeg: tu.FFmpegVersion, scorer: scorer,
+					prefilter: prefilter, ffmpeg: tu.FFmpegVersion, scorer: scorer, device: device,
 				}})
 			}
-			anchors = append(anchors, &anchor{enc: enc, i: i, t: t, hdr: hdrOut, log: log, judged: judged, toneMap: toneMap, prefilter: prefilter})
+			anchors = append(anchors, &anchor{enc: enc, i: i, t: t, hdr: hdrOut, log: log, judged: judged, toneMap: toneMap, prefilter: prefilter, device: device})
 		}
 	}
 
@@ -200,7 +216,7 @@ func (tu *Tuner) Tune(ctx context.Context, r *config.Resolved, src string, vd pr
 		}
 		progress.FinishTask(ctx, r.Name, task, fmt.Sprintf("%s · VMAF %.1f · %s · %d trials (%d cached)",
 			qualityText(a.t, res.Quality), res.VMAF, FormatBitrate(res.Bitrate), res.Encodes+res.Cached, res.Cached), nil)
-		res.HDR = a.hdr
+		res.HDR, res.Device = a.hdr, a.device
 		results[a.i] = res
 		a.bitrate = bitrate
 		return nil
@@ -209,7 +225,9 @@ func (tu *Tuner) Tune(ctx context.Context, r *config.Resolved, src string, vd pr
 		return nil, err
 	}
 	byEncoder := map[string][]Point{}
+	device := map[string]string{}
 	for _, a := range anchors {
+		device[a.enc] = a.device
 		byEncoder[a.enc] = append(byEncoder[a.enc], Point{Height: a.t.Height, Quality: results[a.i].Quality, Bitrate: a.bitrate})
 	}
 
@@ -228,6 +246,7 @@ func (tu *Tuner) Tune(ctx context.Context, r *config.Resolved, src string, vd pr
 			Model:        models.forTarget(t, hdrOut).Name(),
 			Interpolated: true,
 			HDR:          hdrOut,
+			Device:       device[t.EncoderName],
 		}
 		progress.FinishTask(ctx, r.Name, tu.TaskPrefix+TaskName(t, hdr), fmt.Sprintf("%s · %s · interpolated",
 			qualityText(t, results[i].Quality), FormatBitrate(results[i].Bitrate)), nil)
@@ -762,6 +781,7 @@ func (tu *Tuner) remoteTrial(ctx context.Context, args []string, out string, c j
 		Scratch: scratch,
 		Outputs: sc.Outputs,
 		Sizes:   []string{out},
+		Pin:     c.key.device,
 		Total:   total,
 	}
 	if report != nil {

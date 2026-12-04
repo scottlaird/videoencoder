@@ -7,12 +7,14 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/scottlaird/videoencoder/internal/bench"
+	"github.com/scottlaird/videoencoder/internal/cluster/api"
 	"github.com/scottlaird/videoencoder/internal/cluster/master"
 	"github.com/scottlaird/videoencoder/internal/config"
 	"github.com/scottlaird/videoencoder/internal/plan"
@@ -86,19 +88,37 @@ func tuneStale(ctx context.Context, r *config.Resolved, p *config.Pipeline, adHo
 	return tuned.Load(), err
 }
 
-// tunedFor reports whether rd's quality is tuned for t's encoder: for
-// its HDR encodes if hdr is set.
-func tunedFor(rd *config.Rendition, t *plan.Target, hdr bool) bool {
-	if rd == nil || rd.TunedFor != t.Encoder.Codec {
+// tunedFor reports whether rd's quality is tuned for t's encoder, for
+// its HDR encodes if hdr is set. In a cluster, a hardware encoder's
+// quality must also be tuned on a class of device some worker has.
+func tunedFor(rd *config.Rendition, t *plan.Target, hdr bool, d deps) bool {
+	if rd == nil || rd.TunedCodec() != t.Encoder.Codec {
+		return false
+	}
+	if d.classes != nil && api.DeviceKind(t.Encoder.Codec) != "" && !slices.Contains(d.classes(t.Encoder.Codec), rd.TunedDevice()) {
 		return false
 	}
 	return !hdr || rd.HDR != nil && rd.HDR.Quality != nil
 }
 
+// deviceClass is the class of device to tune hardware encoder codec
+// on: the one the cluster's workers have most sessions of. It's "" for
+// a software encoder.
+func (d deps) deviceClass(codec string) (string, error) {
+	if api.DeviceKind(codec) == "" {
+		return "", nil
+	}
+	classes := d.classes(codec)
+	if len(classes) == 0 {
+		return "", fmt.Errorf("no worker can run %s", codec)
+	}
+	return classes[0], nil
+}
+
 // staleTunes says which of stage s's renditions in r a render would
 // tune first, like "av1-1080 (not tuned for libsvtav1)". It
 // looks only at SDR qualities: HDR ones depend on the sources.
-func staleTunes(r *config.Resolved, s *config.Stage) ([]string, error) {
+func staleTunes(r *config.Resolved, s *config.Stage, d deps) ([]string, error) {
 	ladder, err := plan.FromConfig(&r.Config)
 	if err != nil {
 		return nil, err
@@ -106,10 +126,14 @@ func staleTunes(r *config.Resolved, s *config.Stage) ([]string, error) {
 	var out []string
 	for _, t := range ladder {
 		rd := r.Renditions[t.Name]
-		if !s.Matches(t.Name) || !rd.Tuned() || rd.Follows() != "" || t.Height > tune.MaxHeight || tunedFor(rd, t, false) {
+		if !s.Matches(t.Name) || !rd.Tuned() || rd.Follows() != "" || t.Height > tune.MaxHeight || tunedFor(rd, t, false, d) {
 			continue
 		}
-		out = append(out, fmt.Sprintf("%s (not tuned for %s)", t.Name, t.Encoder.Codec))
+		why := "not tuned for " + t.Encoder.Codec
+		if rd != nil && rd.TunedCodec() == t.Encoder.Codec {
+			why = "tuned on " + cmp.Or(rd.TunedDevice(), "an unknown device") + ", which no worker has"
+		}
+		out = append(out, fmt.Sprintf("%s (%s)", t.Name, why))
 	}
 	return out, nil
 }
@@ -184,7 +208,7 @@ func tuneVideo(ctx context.Context, r *config.Resolved, stage *config.Stage, adH
 				skip = fmt.Sprintf("quality %-5g kept: tune: false", t.Quality)
 			case t.Height > tune.MaxHeight:
 				skip = fmt.Sprintf("quality %-5g kept: taller than %dp", t.Quality, tune.MaxHeight)
-			case stale && tunedFor(rd, t, isHDR && !t.Encoder.SDROnly):
+			case stale && tunedFor(rd, t, isHDR && !t.Encoder.SDROnly, d):
 				continue // already tuned
 			default:
 				p.targets = append(p.targets, t)
@@ -223,6 +247,9 @@ func tuneVideo(ctx context.Context, r *config.Resolved, stage *config.Stage, adH
 		Chains:        d.chains,
 		TaskPrefix:    prefix,
 	}
+	if d.classes != nil {
+		tu.DeviceClass = d.deviceClass
+	}
 	if d.chains != nil {
 		// Every search at once: the cluster's queue decides how many
 		// trials run.
@@ -246,7 +273,7 @@ func tuneVideo(ctx context.Context, r *config.Resolved, stage *config.Stage, adH
 		}
 		fmt.Fprintf(d.stdout, "# %s: tuned on %s of %s\n", r.Name, strings.Join(ranges, " and "), p.label)
 		for i, res := range results {
-			u := config.RenditionUpdate{Name: res.Rendition, Quality: res.Quality, HDR: res.HDR, TunedFor: p.targets[i].Encoder.Codec, Profile: r.Profile}
+			u := config.RenditionUpdate{Name: res.Rendition, Quality: res.Quality, HDR: res.HDR, TunedFor: strings.TrimSpace(p.targets[i].Encoder.Codec + " " + res.Device), Profile: r.Profile}
 			if p.targets[i].Encoder.CapBitrate {
 				u.Bitrate = tune.FormatBitrate(res.Bitrate)
 			}

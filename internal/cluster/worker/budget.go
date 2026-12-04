@@ -112,7 +112,7 @@ func (w *Worker) pickDevicesLocked(l api.Lease) map[string]api.Device {
 	for kind := range l.Task.Needs.Resources.Sessions {
 		best := -1
 		for i, d := range c.Devices {
-			if d.Kind != kind || w.quarantinedLocked(d) {
+			if d.Kind != kind || !l.Task.Needs.Allows(d) || w.quarantinedLocked(d) {
 				continue
 			}
 			if best < 0 || d.Sessions-used[i] > c.Devices[best].Sessions-used[best] {

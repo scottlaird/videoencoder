@@ -55,11 +55,12 @@ func goalExec(m *master.Master, globalPath string) master.GoalExec {
 	return func(ctx context.Context, g api.Goal) error {
 		runner := &master.Runner{M: m, Local: ffmpeg.ExecRunner{Stdout: os.Stderr, Stderr: os.Stderr}, Prober: probe.FFProbe{}}
 		d := deps{
-			runner: runner,
-			chains: runner,
-			exec:   bench.ExecExecutor{Stderr: os.Stderr},
-			prober: probe.FFProbe{},
-			stdout: io.Discard,
+			runner:  runner,
+			chains:  runner,
+			classes: m.DeviceClasses,
+			exec:    bench.ExecExecutor{Stderr: os.Stderr},
+			prober:  probe.FFProbe{},
+			stdout:  io.Discard,
 			// A resumed goal doesn't rebuild what it already rebuilt.
 			rebuiltSince: g.Created,
 			cluster:      m,

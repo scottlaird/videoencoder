@@ -131,6 +131,7 @@ func (r *Runner) task(ctx context.Context, args []string, total time.Duration) (
 	r.M.mu.Lock()
 	spec.Needs = needsOf(args, isOutput, r.M.memoryLocked)
 	r.M.mu.Unlock()
+	spec.Needs.Pin = pinFor(spec.Needs, ffmpeg.PinOf(ctx))
 	if src, ok := r.source(ctx, args); ok {
 		spec.Work = workOf(args, isOutput, src)
 	}

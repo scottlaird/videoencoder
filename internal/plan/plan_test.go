@@ -414,3 +414,22 @@ func TestFilterGOP(t *testing.T) {
 		}
 	}
 }
+
+// A rendition tuned on a class of device pins its jobs there.
+func TestTargetPin(t *testing.T) {
+	c := &config.Config{
+		Encoders:   map[string]*config.Encoder{"h265": {Codec: "hevc_qsv", QualityFlag: "-global_quality"}},
+		Renditions: map[string]*config.Rendition{"h265-1080": {Encoder: "h265", Height: 1080, Quality: 23, TunedFor: "hevc_qsv qsv/A310"}},
+	}
+	got, err := FromConfig(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got[0].Pin != "qsv/A310" {
+		t.Errorf("Pin = %q, want qsv/A310", got[0].Pin)
+	}
+	j := got[0].Job(Source{Label: "main", Path: "/in.mov", ID: "x"}, "/out", false)
+	if j.Pin != "qsv/A310" {
+		t.Errorf("job Pin = %q", j.Pin)
+	}
+}

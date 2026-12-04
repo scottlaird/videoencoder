@@ -270,6 +270,9 @@ type Rendition struct {
 	// TunedFor is the codec "videoencoder tune" chose Quality for.
 	// Quality settings mean different things to different codecs, so
 	// a rendition tuned for one is refused by an encoder using another.
+	// For a hardware encoder tuned on a cluster, the class of device it
+	// was tuned on follows, as in "hevc_qsv qsv/A310": renders using
+	// the quality run only on that class.
 	TunedFor string `yaml:"tuned_for"`
 	// QualityFrom names a rendition of the same encoder whose quality,
 	// plus QualityOffset, replaces Quality. It's resolved after every
@@ -333,6 +336,18 @@ func (t Tune) Target(r *Rendition, hdr bool) float64 {
 // Tuned reports whether "videoencoder tune" sets r's quality: unless
 // it says tune: false or takes its quality from another rendition. A
 // rendition with no config of its own is tuned.
+// TunedCodec is the codec part of r's tuned_for.
+func (r *Rendition) TunedCodec() string {
+	codec, _, _ := strings.Cut(r.TunedFor, " ")
+	return codec
+}
+
+// TunedDevice is the device class part of r's tuned_for, or "".
+func (r *Rendition) TunedDevice() string {
+	_, class, _ := strings.Cut(r.TunedFor, " ")
+	return strings.TrimSpace(class)
+}
+
 func (r *Rendition) Tuned() bool {
 	return r == nil || (r.QualityFrom == "" && (r.Tune == nil || *r.Tune))
 }
@@ -497,9 +512,9 @@ func (c *Config) Validate() error {
 		if !ok {
 			return fmt.Errorf("rendition %q: unknown encoder %q", name, r.Encoder)
 		}
-		if r.TunedFor != "" && r.TunedFor != e.Codec {
+		if r.TunedFor != "" && r.TunedCodec() != e.Codec {
 			return fmt.Errorf("rendition %q: its quality was tuned for %s, but encoder %q is now %s; run videoencoder tune again, or remove its quality and tuned_for",
-				name, r.TunedFor, r.Encoder, e.Codec)
+				name, r.TunedCodec(), r.Encoder, e.Codec)
 		}
 		if r.Height == 0 {
 			return fmt.Errorf("rendition %q: height is required", name)

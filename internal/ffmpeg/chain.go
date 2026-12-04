@@ -28,6 +28,9 @@ type Chain struct {
 	// Sizes are files, in Scratch or not, whose sizes RunChain returns,
 	// measured after the last command.
 	Sizes []string
+	// Pin, if set, is the class of device its hardware encoder must use,
+	// such as "qsv/A310"; see Job.Pin.
+	Pin string
 	// Total is the first command's input duration, for progress.
 	Total time.Duration
 	// Progress, if set, is told which command is running, counting from

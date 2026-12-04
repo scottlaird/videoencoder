@@ -16,6 +16,7 @@ import (
 	"github.com/scottlaird/videoencoder/internal/cluster/master"
 	"github.com/scottlaird/videoencoder/internal/config"
 	"github.com/scottlaird/videoencoder/internal/ffmpeg"
+	"github.com/scottlaird/videoencoder/internal/plan"
 	"github.com/scottlaird/videoencoder/internal/progress"
 	"github.com/scottlaird/videoencoder/internal/state"
 	"go.yaml.in/yaml/v4"
@@ -406,5 +407,40 @@ pipelines:
 	}
 	if chains.count() != ran {
 		t.Errorf("the second render ran %d chains", chains.count()-ran)
+	}
+}
+
+// In a cluster, a hardware encoder's quality counts as tuned only on a
+// class of device some worker has.
+func TestTunedForCluster(t *testing.T) {
+	tg := &plan.Target{Name: "h265-1080", Encoder: config.Encoder{Codec: "hevc_qsv"}}
+	sw := &plan.Target{Name: "av1-1080", Encoder: config.Encoder{Codec: "libsvtav1"}}
+	cluster := deps{classes: func(string) []string { return []string{"qsv/B580"} }}
+	for _, tc := range []struct {
+		tunedFor string
+		target   *plan.Target
+		d        deps
+		want     bool
+	}{
+		{"hevc_qsv qsv/A310", tg, deps{}, true},
+		{"hevc_qsv qsv/A310", tg, cluster, false},
+		{"hevc_qsv qsv/B580", tg, cluster, true},
+		{"hevc_qsv", tg, cluster, false},
+		{"libsvtav1", sw, cluster, true},
+		{"", sw, deps{}, false},
+	} {
+		if got := tunedFor(&config.Rendition{TunedFor: tc.tunedFor}, tc.target, false, tc.d); got != tc.want {
+			t.Errorf("tunedFor(%q, %s, cluster %v) = %v, want %v", tc.tunedFor, tc.target.Encoder.Codec, tc.d.classes != nil, got, tc.want)
+		}
+	}
+	if c, err := cluster.deviceClass("hevc_qsv"); c != "qsv/B580" || err != nil {
+		t.Errorf("deviceClass(hevc_qsv) = %q, %v", c, err)
+	}
+	if c, err := cluster.deviceClass("libx265"); c != "" || err != nil {
+		t.Errorf("deviceClass(libx265) = %q, %v", c, err)
+	}
+	none := deps{classes: func(string) []string { return nil }}
+	if _, err := none.deviceClass("hevc_qsv"); err == nil {
+		t.Error("deviceClass with no workers for hevc_qsv succeeded")
 	}
 }

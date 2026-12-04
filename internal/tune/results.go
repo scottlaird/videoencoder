@@ -35,6 +35,9 @@ type trialKey struct {
 	reference       string   // reference size, tone map and transfer
 	prefilter       string
 	ffmpeg, scorer  string
+	// device is the class of device a hardware encoder's trials ran on,
+	// such as "qsv/A310", or "" for any.
+	device string
 }
 
 func (k trialKey) hash() string {
@@ -44,6 +47,11 @@ func (k trialKey) hash() string {
 		fmt.Fprintf(h, "\x00%s", a)
 	}
 	fmt.Fprintf(h, "\x00\x00%s\x00%s\x00%s\x00%s", k.reference, k.prefilter, k.ffmpeg, k.scorer)
+	if k.device != "" {
+		// Only when set, so the keys of trials run anywhere stay as
+		// they were.
+		fmt.Fprintf(h, "\x00device\x00%s", k.device)
+	}
 	return hex.EncodeToString(h.Sum(nil))[:16]
 }
 

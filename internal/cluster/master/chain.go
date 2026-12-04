@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -96,6 +97,7 @@ func (r *Runner) RunChain(ctx context.Context, c *ffmpeg.Chain) ([]int64, error)
 		spec.Needs.Encoders = append(spec.Needs.Encoders, api.VMAF)
 		spec.Needs.Resources.Threads = max(spec.Needs.Resources.Threads, vmafThreads)
 	}
+	spec.Needs.Pin = pinFor(spec.Needs, c.Pin)
 	for _, o := range outs {
 		sweepPartials(filepath.Dir(o.final), time.Now().Add(-partialMaxAge))
 	}
@@ -123,6 +125,14 @@ func (r *Runner) RunChain(ctx context.Context, c *ffmpeg.Chain) ([]int64, error)
 	return res.Sizes, errors.Join(errs...)
 }
 
+// pinFor is pin, if it's for a kind of device n uses.
+func pinFor(n api.Needs, pin string) string {
+	if _, ok := n.Resources.Sessions[api.ClassKind(pin)]; pin != "" && ok {
+		return pin
+	}
+	return ""
+}
+
 // vmafThreads is what a scoring takes: tune runs libvmaf with four.
 const vmafThreads = 4
 
@@ -141,4 +151,33 @@ func maxNeeds(a, b api.Needs) api.Needs {
 		}
 	}
 	return out
+}
+
+// DeviceClasses are the classes of device (see api.Device.Class) that
+// the available workers can run hardware encoder enc on, the class
+// with the most sessions first: what a tune for enc pins its trials
+// to.
+func (m *Master) DeviceClasses(enc string) []string {
+	kind := api.DeviceKind(enc)
+	if kind == "" {
+		return nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	now := m.now()
+	sessions := map[string]int{}
+	for _, w := range m.workers {
+		c := w.usableCaps()
+		if !w.available(now) || !slices.Contains(c.Encoders, enc) {
+			continue
+		}
+		for _, d := range c.Devices {
+			if d.Kind == kind {
+				sessions[d.Class()] += max(d.Sessions, 1)
+			}
+		}
+	}
+	classes := slices.Sorted(maps.Keys(sessions))
+	slices.SortStableFunc(classes, func(a, b string) int { return sessions[b] - sessions[a] })
+	return classes
 }
