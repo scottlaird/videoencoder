@@ -61,6 +61,7 @@ type options struct {
 	only       string // glob over slots: build just these, without packaging
 	globalPath string
 	tui        string // "auto", "on" or "off"
+	local      bool   // run here even if this host is a cluster client
 	overrides  map[string]any
 	paths      []string
 }
@@ -73,6 +74,8 @@ func parseArgs(args []string, stderr io.Writer) (options, error) {
 	}
 	if len(args) > 0 && slices.Contains([]string{"plan", "publish", "tune"}, args[0]) {
 		o.mode, args = args[0], args[1:]
+	} else if len(args) > 0 && args[0] == "encode" {
+		args = args[1:] // the same as no command: render
 	}
 	fs := flag.NewFlagSet("videoencoder", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -87,6 +90,7 @@ func parseArgs(args []string, stderr io.Writer) (options, error) {
 	streamdir := fs.String("streamdir", "", "override streamdir: directory for the finished stream")
 	thumbnails := fs.Bool("thumbnails", true, "override thumbnails.enabled: add seek thumbnails to the stream")
 	fs.StringVar(&o.tui, "tui", "auto", `show progress in a terminal UI: "auto" when stderr is a terminal, "on" or "off"`)
+	fs.BoolVar(&o.local, "local", false, "render on this host even if it's a cluster client (has client.yaml)")
 	jobs := fs.Int("jobs", 0, "override tune.jobs: anchor searches tune runs at once (0 for one per 8 CPU threads)")
 	if help {
 		switch {
@@ -696,7 +700,7 @@ func printPlan(ctx context.Context, r *config.Resolved, d deps, only string) err
 
 // clusterCommands are the commands for running and using a cluster,
 // which take their own flags.
-var clusterCommands = map[string]bool{"cluster": true, "master": true, "worker": true, "workers": true}
+var clusterCommands = map[string]bool{"cluster": true, "master": true, "worker": true, "workers": true, "status": true, "watch": true, "cancel": true}
 
 func main() {
 	if len(os.Args) > 1 && clusterCommands[os.Args[1]] {
@@ -711,6 +715,12 @@ func main() {
 			err = runWorker(ctx, args, os.Stdout, os.Stderr)
 		case "workers":
 			err = runWorkers(ctx, args, os.Stdout, os.Stderr)
+		case "status":
+			err = runStatus(ctx, args, os.Stdout, os.Stderr)
+		case "watch":
+			err = runWatch(ctx, args, os.Stderr)
+		case "cancel":
+			err = runCancel(ctx, args, os.Stdout, os.Stderr)
 		}
 		stop()
 		if errors.Is(err, flag.ErrHelp) {
@@ -746,6 +756,13 @@ func main() {
 	// a terminal UI when it can, and otherwise logs where it is in the
 	// run.
 	useTUI := o.mode != "plan" && (o.tui == "on" || (o.tui == "auto" && tui.Available(os.Stderr)))
+	if o.mode == "render" && usingCluster(o) {
+		if err := submit(ctx, o, os.Stdout, os.Stderr, useTUI); err != nil {
+			fmt.Fprintln(os.Stderr, "videoencoder:", err)
+			os.Exit(1)
+		}
+		return
+	}
 	switch {
 	case useTUI:
 		logDir := ""

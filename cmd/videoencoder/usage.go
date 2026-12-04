@@ -28,8 +28,13 @@ var commands = []command{
 		summary: "encode the renditions that changed, package the stream, and publish it",
 		about: `Encodes every rendition whose source or settings changed, packages them
 into DASH and HLS manifests with posters and seek thumbnails, and publishes
-the stream to the config's publish.to targets.`,
-		flags: []string{"config", "rebuild", "only", "outdir", "streamdir", "thumbnails", "publish", "to", "prune", "tui"},
+the stream to the config's publish.to targets. "encode" is the same.
+
+On a cluster client (a host with client.yaml), it submits the work to the
+master as a goal and watches it; Ctrl-C detaches, and the goal keeps
+running. Paths must be under a logical root in paths:. --local renders
+here instead.`,
+		flags: []string{"config", "rebuild", "only", "outdir", "streamdir", "thumbnails", "publish", "to", "prune", "tui", "local"},
 	},
 	{
 		name:    "plan",
@@ -37,7 +42,7 @@ the stream to the config's publish.to targets.`,
 		about: `Prints each video's merged config, with a comment on each value saying
 which file it came from, then lists every output and whether it would be
 rebuilt and why. Encodes nothing.`,
-		flags: []string{"config", "rebuild", "only", "outdir", "streamdir", "thumbnails"},
+		flags: []string{"config", "rebuild", "only", "outdir", "streamdir", "thumbnails", "local"},
 	},
 	{
 		name:    "tune",
@@ -45,14 +50,14 @@ rebuilt and why. Encodes nothing.`,
 		about: `Encodes short samples of each video to find the quality setting each
 rendition needs to reach tune.target_vmaf, and writes the results into
 the video's sidecar. Review them, then render.`,
-		flags: []string{"config", "jobs", "outdir", "tui"},
+		flags: []string{"config", "jobs", "outdir", "tui", "local"},
 	},
 	{
 		name:    "publish",
 		summary: "copy streams already rendered to their publish targets",
 		about: `Copies each video's finished stream to its publish.to targets, without
 rendering. Only files that changed are uploaded.`,
-		flags: []string{"config", "to", "prune", "streamdir", "tui"},
+		flags: []string{"config", "to", "prune", "streamdir", "tui", "local"},
 	},
 }
 
@@ -86,6 +91,13 @@ Commands:
 			}
 			fmt.Fprintf(w, "  %-8s  %s\n", name, c.summary)
 		}
+		fmt.Fprint(w, `
+Cluster commands, on a host with client.yaml:
+  status    [GOAL]  goals, or one goal's videos and tasks
+  watch     [GOAL]  follow a goal (default: the newest live one)
+  cancel    GOAL    stop a goal
+  workers           the master's workers
+`)
 		fmt.Fprintf(w, "\n%s\n\nFlags without a command (render):\n", argsHelp)
 	} else {
 		name := " " + c.name

@@ -29,6 +29,12 @@
 <main>
   <h1>videoencoder cluster</h1>
   <div class="meta" id="meta">connecting…</div>
+  <h2>Goals</h2>
+  <div class="scroll"><table>
+    <thead><tr><th>Goal</th><th>State</th><th>Videos</th><th>Now on</th><th>Elapsed</th><th>Targets</th><th>By</th></tr></thead>
+    <tbody id="goals"></tbody>
+  </table></div>
+  <div class="empty" id="nogoals" hidden>No goals.</div>
   <h2>Workers</h2>
   <div class="scroll"><table>
     <thead><tr><th>Worker</th><th>State</th><th>Platform</th><th>CPUs</th><th>Memory</th><th>ffmpeg</th><th>Roots</th><th>Cost</th><th>Done</th><th>Failed</th><th>Last seen</th></tr></thead>
@@ -80,7 +86,24 @@ function renderTasks(st) {
     body.append(tr);
   }
 }
+function renderGoals(st) {
+  const body = $("goals");
+  body.replaceChildren();
+  const goals = st.goals || [];
+  $("nogoals").hidden = goals.length > 0;
+  const now = new Date(st.now);
+  for (const g of goals) {
+    const end = g.ended ? new Date(g.ended) : now;
+    const tr = document.createElement("tr");
+    const state = cell(g.state);
+    if (g.error) state.title = g.error;
+    tr.append(cell(g.id), state, cell(g.finished + "/" + g.total, "num"), cell(g.current || ""),
+      cell(clock((end - new Date(g.created)) * 1e6), "num"), cell((g.targets || []).join(" ")), cell(g.by));
+    body.append(tr);
+  }
+}
 function render(st) {
+  renderGoals(st);
   renderTasks(st);
   const now = new Date(st.now);
   $("meta").textContent = "master " + st.version + " · updated " + now.toLocaleTimeString();

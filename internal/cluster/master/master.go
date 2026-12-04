@@ -34,6 +34,10 @@ type Master struct {
 	// Paths maps logical roots to this host's mount points, for the
 	// paths in tasks.
 	Paths config.Paths
+	// Exec runs goals, and Check, if set, vets a goal before it's
+	// accepted.
+	Exec  GoalExec
+	Check func(api.GoalRequest) error
 
 	// now, poll and ttl are replaced in tests.
 	now  func() time.Time
@@ -45,6 +49,13 @@ type Master struct {
 	queue   []*task
 	leases  map[string]*leaseState
 	kick    chan struct{} // closed when the queue changes
+
+	gmu     sync.Mutex
+	goals   map[string]*goalRun
+	goalDir string
+	goalCtx context.Context
+	// releaseLock gives up master.lock.
+	releaseLock func()
 }
 
 type workerState struct {
@@ -64,7 +75,8 @@ const connectedWithin = api.LeasePoll + 15*time.Second
 // New makes a master.
 func New(ca *pki.CA, registry *pki.Registry, server *pki.Keypair, version string) *Master {
 	return &Master{CA: ca, Registry: registry, Server: server, Version: version, now: time.Now, poll: api.LeasePoll, ttl: api.LeaseTTL,
-		workers: map[string]*workerState{}, leases: map[string]*leaseState{}, kick: make(chan struct{})}
+		workers: map[string]*workerState{}, leases: map[string]*leaseState{}, kick: make(chan struct{}),
+		goals: map[string]*goalRun{}}
 }
 
 // TLSConfig is the API listener's TLS config.
@@ -82,6 +94,11 @@ func (m *Master) Handler() http.Handler {
 	mux.Handle("POST "+api.PathLeases+"{id}/fail", m.role(pki.RoleWorker, m.fail))
 	mux.Handle("POST "+api.PathRenew, m.role("", m.renew))
 	mux.Handle("GET "+api.PathWorkers, m.role(pki.RoleClient, m.listWorkers))
+	mux.Handle("POST "+api.PathGoals, m.role(pki.RoleClient, m.submitGoal))
+	mux.Handle("GET "+api.PathGoals, m.role(pki.RoleClient, m.listGoals))
+	mux.Handle("GET "+api.PathGoals+"/{id}", m.role(pki.RoleClient, m.getGoal))
+	mux.Handle("GET "+api.PathGoals+"/{id}/events", m.role(pki.RoleClient, m.goalEvents))
+	mux.Handle("POST "+api.PathGoals+"/{id}/cancel", m.role(pki.RoleClient, m.cancelGoal))
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		api.WriteError(w, api.Errorf(http.StatusNotFound, "not_found", "no such endpoint: %s %s", r.Method, r.URL.Path))
 	})
