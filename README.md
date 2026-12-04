@@ -78,7 +78,7 @@ a walkthrough.
 
 ## Requirements
 
-- Go 1.26 or later, to build.
+- Go 1.27 or later, to build.
 - `ffmpeg` and `ffprobe`. You need a build with libx264, libx265 and
   libsvtav1 for the default encoders, and libvmaf for
   `videoencoder tune` and encbench.
@@ -679,6 +679,30 @@ publish:
 
 To serve a bucket straight to browsers, it needs public read access
 and CORS headers that allow your site's origin and the `Range` header.
+
+## Cluster (in progress)
+
+videoencoder is growing a mode where one host, the master, hands encodes
+to several workers sharing storage. So far only enrollment exists:
+
+```
+videoencoder cluster init --addr scottdesk.internal,10.0.0.72   # on the master, once
+videoencoder cluster enroll render1                            # on the master, per host
+videoencoder cluster enroll --role client studio               # a host that only runs the CLI
+videoencoder cluster list
+videoencoder cluster remove render2
+```
+
+`init` makes a private CA and the master's certificate in
+`~/.config/videoencoder/cluster/`, and writes `master.yaml`. `enroll`
+opens one ssh connection, using whatever `ssh` normally uses (or the
+command given with `--ssh`), and runs `videoencoder cluster join` on the
+host, which must already have `videoencoder` on its `PATH`. The host
+makes its own key, which never leaves it, and saves the certificate the
+master signs, the CA, and `worker.yaml` or `client.yaml` with the
+master's address. After that, hosts talk to the master over mutual TLS;
+ssh isn't used again. `remove` revokes a host's certificates, and the
+master refuses them from its next handshake.
 
 ## encbench
 

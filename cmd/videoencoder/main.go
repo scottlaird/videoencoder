@@ -695,6 +695,19 @@ func printPlan(ctx context.Context, r *config.Resolved, d deps, only string) err
 }
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "cluster" {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		err := runCluster(ctx, os.Args[2:], os.Stdin, os.Stdout, os.Stderr)
+		stop()
+		if errors.Is(err, flag.ErrHelp) {
+			os.Exit(0)
+		}
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "videoencoder cluster:", err)
+			os.Exit(1)
+		}
+		return
+	}
 	o, err := parseArgs(os.Args[1:], os.Stderr)
 	if errors.Is(err, flag.ErrHelp) {
 		os.Exit(0)
