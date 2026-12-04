@@ -108,31 +108,58 @@ func (m *Manifest) Explain(slot, key, source string, outputExists bool) string {
 }
 
 // Record notes that slot now holds e, and deletes the output it
-// replaces, if any. The caller saves the manifest.
+// replaces, if any, unless another slot holds it too. The caller saves
+// the manifest.
 func (m *Manifest) Record(slot string, e Entry) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	prev, ok := m.Entries[slot]
 	m.Entries[slot] = e
-	if ok && prev.Output != e.Output {
+	if ok && prev.Output != e.Output && !m.heldLocked(prev.Output) {
 		return m.remove(prev.Output)
 	}
 	return nil
 }
 
-// Prune forgets every slot not in keep and deletes its output. The
-// caller saves the manifest.
+// Prune forgets every slot not in keep and deletes its output, unless
+// a slot it keeps holds the same file: two pipeline stages with the
+// same settings for a rendition build one file. The caller saves the
+// manifest.
 func (m *Manifest) Prune(keep []string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	var errs []error
+	var gone []Entry
 	for slot, e := range m.Entries {
 		if !slices.Contains(keep, slot) {
 			delete(m.Entries, slot)
+			gone = append(gone, e)
+		}
+	}
+	var errs []error
+	for _, e := range gone {
+		if !m.heldLocked(e.Output) {
 			errs = append(errs, m.remove(e.Output))
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// Holds reports whether slot holds output, a file name.
+func (m *Manifest) Holds(slot, output string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	e, ok := m.Entries[slot]
+	return ok && e.Output == output
+}
+
+// heldLocked reports whether some slot holds output.
+func (m *Manifest) heldLocked(output string) bool {
+	for _, e := range m.Entries {
+		if e.Output == output {
+			return true
+		}
+	}
+	return false
 }
 
 // SetStream records that files (names in streamdir; directories are
