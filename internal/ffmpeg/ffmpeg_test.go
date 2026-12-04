@@ -193,6 +193,29 @@ func TestBatchMismatchedBase(t *testing.T) {
 	}
 }
 
+// Device options in jobs' arguments are global, so a batch gives each
+// once, ahead of the input.
+func TestBatchDeviceOptions(t *testing.T) {
+	dir := t.TempDir()
+	a := newJob(dir, "a", "k")
+	b := newJob(dir, "b", "k")
+	a.Base = []string{"ffmpeg", "-y", "-i", "in.mov"}
+	b.Base = a.Base
+	a.Args = []string{"-c:v", "hevc_qsv", "-qsv_device", "/dev/dri/renderD129", "-global_quality", "30"}
+	b.Args = []string{"-c:v", "hevc_qsv", "-qsv_device", "/dev/dri/renderD129", "-global_quality", "31"}
+	batch := Batch{Jobs: []*Job{a, b}}
+	got, err := batch.Argv()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"ffmpeg", "-qsv_device", "/dev/dri/renderD129", "-y", "-i", "in.mov",
+		"-c:v", "hevc_qsv", "-global_quality", "30", a.writePath(),
+		"-c:v", "hevc_qsv", "-global_quality", "31", b.writePath()}
+	if !slices.Equal(got, want) {
+		t.Errorf("Argv() =\n%q\nwant\n%q", got, want)
+	}
+}
+
 func TestQuiet(t *testing.T) {
 	tests := []struct {
 		name       string
