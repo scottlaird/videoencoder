@@ -320,6 +320,15 @@ func (r *Resolved) resolvePaths() {
 	for label, src := range r.Sources {
 		r.Sources[label] = abs(src)
 	}
+	for _, rd := range r.Renditions {
+		if rd == nil {
+			continue
+		}
+		if rd.File == "" && r.Output == OutputFiles {
+			rd.File = DefaultFile
+		}
+		rd.File = strings.ReplaceAll(rd.File, "{name}", r.Name)
+	}
 	for _, t := range r.Publish.Targets {
 		if t == nil {
 			continue

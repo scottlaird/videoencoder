@@ -15,6 +15,8 @@ package config
 import (
 	_ "embed"
 	"fmt"
+	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strconv"
@@ -33,6 +35,10 @@ type Config struct {
 	Sources   map[string]string `yaml:"sources"`
 	Outdir    string            `yaml:"outdir"`
 	Streamdir string            `yaml:"streamdir"`
+	// Output is the form the video takes: OutputStream, a ladder
+	// packaged into DASH and HLS, or OutputFiles, one file per
+	// rendition, named by its File, in Streamdir.
+	Output string `yaml:"output"`
 	// CopySources adds each source file, under its own name, to the
 	// stream, so it's published alongside the renditions.
 	CopySources bool `yaml:"copy_sources"`
@@ -180,6 +186,10 @@ type Encoder struct {
 	// GOPArgs set the encoder's longest keyframe interval, with
 	// "{gop}" replaced by the frames in one segment. They follow Args.
 	GOPArgs []string `yaml:"gop_args"`
+	// AudioArgs encode the audio of a file in a files output, such as
+	// [-c:a, pcm_s16le]; unset means DefaultAudioArgs. A stream's audio
+	// is encoded once, apart from its renditions, so it ignores them.
+	AudioArgs []string `yaml:"audio_args"`
 	// ExtraArgs follow Args and GOPArgs, so a layer can add an option
 	// without repeating the preset's whole list.
 	ExtraArgs []string `yaml:"extra_args"`
@@ -289,6 +299,46 @@ type Rendition struct {
 	// preferred stage's; with all, it keeps this rendition's encode
 	// beside the others, for experiments.
 	Keep string `yaml:"keep"`
+	// File is the name of the rendition's file in a files output,
+	// relative to streamdir. Its extension picks the container, and
+	// {name}, {rendition}, {source} and {height} are filled in; unset
+	// means DefaultFile.
+	File string `yaml:"file"`
+}
+
+// Output values.
+const (
+	OutputStream = "stream"
+	OutputFiles  = "files"
+)
+
+// DefaultFile is a rendition's File in a files output when it has none.
+const DefaultFile = "{name}.{rendition}.mp4"
+
+// DefaultAudioArgs encode a files output's audio when its encoder has
+// no audio_args.
+var DefaultAudioArgs = []string{"-c:a", "aac", "-b:a", "192k"}
+
+// fileFields are the placeholders a rendition's File may use.
+var fileFields = regexp.MustCompile(`\{[^}]*\}`)
+
+func validateFile(f string) error {
+	if f == "" {
+		return nil
+	}
+	for _, m := range fileFields.FindAllString(f, -1) {
+		if !slices.Contains([]string{"{name}", "{rendition}", "{source}", "{height}"}, m) {
+			return fmt.Errorf("file %q: unknown field %s (want {name}, {rendition}, {source} or {height})", f, m)
+		}
+	}
+	clean := filepath.ToSlash(filepath.Clean(f))
+	if filepath.IsAbs(f) || clean == ".." || strings.HasPrefix(clean, "../") {
+		return fmt.Errorf("file %q: must be a relative path under streamdir", f)
+	}
+	if filepath.Ext(f) == "" {
+		return fmt.Errorf("file %q: needs an extension, which picks the container", f)
+	}
+	return nil
 }
 
 // RenditionHDR holds a rendition's HDR settings. Unset fields follow
@@ -501,7 +551,11 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("publish.to: no target named %q", name)
 		}
 	}
-	if len(c.Renditions) == 0 {
+	files := c.Output == OutputFiles
+	if !files && c.Output != OutputStream {
+		return fmt.Errorf("output must be %q or %q, not %q", OutputStream, OutputFiles, c.Output)
+	}
+	if len(c.Renditions) == 0 && !(files && c.CopySources) {
 		return fmt.Errorf("no renditions")
 	}
 	for name, r := range c.Renditions {
@@ -523,6 +577,15 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("rendition %q: keep must be %q or %q, not %q", name, KeepOne, KeepAll, r.Keep)
 		}
 		if _, err := ParseBitrate(r.Bitrate); err != nil {
+			return fmt.Errorf("rendition %q: %w", name, err)
+		}
+		if r.File != "" && !files {
+			return fmt.Errorf("rendition %q: file is only for output: %s", name, OutputFiles)
+		}
+		if files && r.Keep == KeepAll {
+			return fmt.Errorf("rendition %q: keep: all is only for streams; a file holds one encode", name)
+		}
+		if err := validateFile(r.File); err != nil {
 			return fmt.Errorf("rendition %q: %w", name, err)
 		}
 		if h := r.HDR; h != nil {

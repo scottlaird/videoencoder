@@ -147,6 +147,48 @@ and settings, such as `av1-2160.hdr.7c3e1a09bd.mp4`. Changing one
 rendition's settings produces one new file and leaves every other
 file, and its name, alone. This makes CDN caching easier.
 
+### Files
+
+With `output: files`, a video becomes one file per rendition instead,
+for things that play files rather than streams, such as a HyperDeck or
+Plex. There's no packaging, no posters or thumbnails, and no separate
+audio: each file carries the source's audio, encoded with its
+encoder's `audio_args` (`[-c:a, aac, -b:a, 192k]` if unset). Keyframes
+aren't forced at segment boundaries, since a file isn't segmented.
+
+```yaml
+output: files
+streamdir: Hyperdeck            # shared by every video in the tree
+encoders:
+  hd:
+    codec: libx264
+    quality_flag: -crf
+    quality: 23
+    args: [-profile:v, main, -level, "4.0", -r, "60", -maxrate, 16M, -bufsize, 32M, -pix_fmt, yuv420p]
+  dnxhr:
+    codec: dnxhd
+    quality_flag: -b:v
+    quality: 115000000
+    args: [-profile:v, dnxhr_hq, -r, "60", -pix_fmt, yuv422p]
+    audio_args: [-c:a, pcm_s16le]
+renditions:
+  hd: {encoder: hd, height: 1080, file: "{name}.HD.mov"}
+  dnxhr: {encoder: dnxhr, height: 1080, file: "{name}.DNXHD.mov"}
+```
+
+A rendition's `file` is its name under `streamdir`, and its extension
+picks the container. `{name}`, `{rendition}`, `{source}` and
+`{height}` are filled in; unset, it's `{name}.{rendition}.mp4`. Two
+encodes can't share a file, so a video with several sources needs
+`{source}` in it. Encodes are still built in `outdir` under hashed
+names, and each file in `streamdir` is a hard link to its encode (or a
+copy, across filesystems). So renaming a file moves it without
+encoding again, and a file whose rendition is removed or renamed is
+deleted. Publishing copies the files as it copies a stream. In a
+pipeline, a file is a slot: stages that make the same file compete for
+it, and the preferred stage's encode wins. `keep: all` is for streams
+only.
+
 ## Commands
 
 ```
@@ -311,8 +353,9 @@ videos:
 |:--|:--|
 | `sources` | Source files by label, such as `sdr` and `hdr`. Sources are encoded in label order, and the first supplies the audio and poster. |
 | `outdir` | Where renditions and the video's state file go. Default `transcodes/{name}`. |
-| `streamdir` | Where the finished stream goes. Default `stream/{name}`. |
-| `copy_sources` | Copy each source file into the stream under its own name, so it's published with the renditions. For sharing originals, such as test clips people can re-encode. Unchanged copies aren't redone. Default `false`. |
+| `streamdir` | Where the finished stream goes, or a files output's files. Default `stream/{name}`. |
+| `output` | `stream` (the default) or `files`; see [Files](#files). |
+| `copy_sources` | Copy each source file into the stream under its own name, so it's published with the renditions. For sharing originals, such as test clips people can re-encode. Unchanged copies aren't redone. A files output with `copy_sources` may have no renditions at all. Default `false`. |
 | `segment_duration` | The length of the stream's segments, default `5s`. Every rendition gets a keyframe at each segment boundary, so players can switch between renditions and codecs cleanly. |
 | `presets` | Named encoder settings that encoders can start from, described below. |
 | `encoders` | The ladder's encoder slots by name, described below. |

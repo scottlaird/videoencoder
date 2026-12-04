@@ -1,0 +1,169 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/scottlaird/videoencoder/internal/progress"
+)
+
+const filesVideo = `
+sources: {main: clip.mov}
+output: files
+streamdir: Hyperdeck
+encoders: {h265: null, av1: null}
+renditions:
+  h264-480: null
+  h264-720: null
+  h264-1080: null
+  hd: {encoder: h264, height: 240, file: "{name}.HD.mov"}
+  small: {encoder: h264, height: 120}
+`
+
+// A files output puts one file per rendition, with its audio, in
+// streamdir, as links to its encodes, and nothing else.
+func TestFilesRender(t *testing.T) {
+	requireTools(t, "ffmpeg", "ffprobe")
+	dir := t.TempDir()
+	makeClip(t, filepath.Join(dir, "clip.mov"))
+	sidecar := filepath.Join(dir, "clip.video.yaml")
+	if err := os.WriteFile(sidecar, []byte(filesVideo), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	o, err := parseArgs([]string{"--config", "", dir}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, runs := testDeps(io.Discard)
+	rec := &recorder{}
+	if err := run(progress.WithReporter(context.Background(), rec), o, d); err != nil {
+		t.Fatalf("render: %v", err)
+	}
+	out := filepath.Join(dir, "Hyperdeck")
+	hd := filepath.Join(out, "clip.HD.mov")
+	if got := streams(t, hd); got != "h264 320x240,aac" {
+		t.Errorf("clip.HD.mov streams = %q, want h264 at 240p and aac", got)
+	}
+	if got := streams(t, filepath.Join(out, "clip.small.mp4")); got != "h264 160x120,aac" {
+		t.Errorf("clip.small.mp4 streams = %q", got)
+	}
+	encodes, _ := filepath.Glob(filepath.Join(dir, "transcodes", "clip", "hd.main.*.mov"))
+	if len(encodes) != 1 || !sameFile(t, encodes[0], hd) {
+		t.Errorf("clip.HD.mov isn't a link to its encode %v", encodes)
+	}
+	entries, _ := os.ReadDir(out)
+	if len(entries) != 2 {
+		t.Errorf("%s holds %d entries, want the two files", out, len(entries))
+	}
+	if m, _ := filepath.Glob(filepath.Join(dir, "transcodes", "clip", "poster-*")); len(m) != 0 {
+		t.Errorf("made posters %v for a files output", m)
+	}
+	tasks := map[string]progress.Task{}
+	for _, task := range rec.state("clip").Tasks {
+		tasks[task.Name] = task
+	}
+	if tasks["files"].Status != progress.Done {
+		t.Errorf("files task = %+v", tasks["files"])
+	}
+	if _, ok := tasks["posters"]; ok {
+		t.Error("a files output reported a posters task")
+	}
+
+	// Renaming a file moves it without encoding again.
+	if err := os.WriteFile(sidecar, []byte(strings.Replace(filesVideo, "{name}.HD.mov", "HD/{name}.mov", 1)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var plan bytes.Buffer
+	o.mode, d.stdout = "plan", &plan
+	if err := run(context.Background(), o, d); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(plan.String(), "main/hd 320x240 as HD/clip.mov -> hd.main.") {
+		t.Errorf("plan doesn't show the file:\n%s", plan.String())
+	}
+	before := runs.calls["ffmpeg"]
+	o.mode = "render"
+	if err := run(context.Background(), o, d); err != nil {
+		t.Fatal(err)
+	}
+	if runs.calls["ffmpeg"] != before {
+		t.Errorf("renaming a file ran ffmpeg %d more times", runs.calls["ffmpeg"]-before)
+	}
+	if _, err := os.Stat(hd); err == nil {
+		t.Error("the file under its old name is still there")
+	}
+	if !sameFile(t, encodes[0], filepath.Join(out, "HD", "clip.mov")) {
+		t.Error("HD/clip.mov isn't the encode")
+	}
+}
+
+// Stages of a files output compete for each file, as for a stream's
+// slot: the full stage's encode replaces the fast one's.
+func TestFilesPipeline(t *testing.T) {
+	requireTools(t, "ffmpeg", "ffprobe")
+	dir := t.TempDir()
+	makeClip(t, filepath.Join(dir, "clip.mov"))
+	if err := os.WriteFile(filepath.Join(dir, "clip.video.yaml"), []byte(filesVideo+`
+profiles:
+  fast:
+    encoders:
+      h264: {preset: x264-faster, args: [-preset, ultrafast, -pix_fmt, yuv420p]}
+pipelines:
+  default:
+    stages:
+      - {name: fast, profile: fast, renditions: [hd]}
+      - {name: full, after: fast}
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	o, err := parseArgs([]string{"--config", "", dir}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, _ := testDeps(io.Discard)
+	if err := run(context.Background(), o, d); err != nil {
+		t.Fatalf("render: %v", err)
+	}
+	encodes, _ := filepath.Glob(filepath.Join(dir, "transcodes", "clip", "hd.main.*.mov"))
+	if len(encodes) != 1 {
+		t.Fatalf("hd encodes left = %v, want only the full stage's", encodes)
+	}
+	if !sameFile(t, encodes[0], filepath.Join(dir, "Hyperdeck", "clip.HD.mov")) {
+		t.Error("clip.HD.mov isn't the full stage's encode")
+	}
+}
+
+// streams lists a file's streams as "codec WxH" or "codec".
+func streams(t *testing.T, path string) string {
+	t.Helper()
+	out, err := exec.Command("ffprobe", "-v", "error", "-show_entries", "stream=codec_name,width,height", "-of", "csv=p=0", path).Output()
+	if err != nil {
+		t.Fatalf("ffprobe %s: %v", path, err)
+	}
+	var s []string
+	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		f := strings.Split(strings.TrimRight(line, ","), ",")
+		if len(f) == 3 {
+			s = append(s, f[0]+" "+f[1]+"x"+f[2])
+		} else {
+			s = append(s, f[0])
+		}
+	}
+	return strings.Join(s, ",")
+}
+
+func sameFile(t *testing.T, a, b string) bool {
+	t.Helper()
+	sa, err := os.Stat(a)
+	if err != nil {
+		return false
+	}
+	sb, err := os.Stat(b)
+	return err == nil && os.SameFile(sa, sb)
+}
