@@ -98,8 +98,8 @@ poster:
   widths: [320, 640, 1280, 1920, 3840]
   formats: [avif, jpg]
 seek_thumbnails: {interval: 5s, height: 180, grid: 5x5}
-paths:                       # logical root -> per-OS mount point
-  nas: {darwin: /Volumes/photography, linux: /mnt/photography}
+paths:                       # logical root -> this host's mount point
+  nas: /Volumes/photography
 publish:
   default: seaweed
   targets:
@@ -158,8 +158,9 @@ Putting the key in the filename means a changed setting produces a
 unchanged rendition keeps its name and content, so the sync skips it,
 and nothing already published is ever overwritten in place.
 
-Outputs are written to a `.partial` name (or a `.partial` directory
-for image sequences) and renamed when ffmpeg succeeds. So **an output
+Outputs are written to a `.partial-<host>-<pid>` name (or such a
+directory for image sequences), unique to the attempt so that hosts
+sharing storage never write the same file, and renamed when ffmpeg succeeds. So **an output
 is up to date exactly when the file with its key-name exists**, and
 there are no per-output status files: the old `MaybeExecute` and
 `IsEncodeNeeded` checks are gone, and with them the crash on a

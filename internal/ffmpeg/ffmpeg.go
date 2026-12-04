@@ -16,6 +16,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -114,6 +115,38 @@ type Job struct {
 	// Reason is why a batch builds the job, such as "settings changed",
 	// or state.UpToDate if it doesn't; set when it's added to one.
 	Reason string
+
+	// Tag makes the partial file's name unique to one attempt, so that
+	// two hosts building the same output on shared storage never write
+	// the same file. "" means DefaultTag(): this host and process.
+	Tag string
+}
+
+// DefaultTag is "<host>-<pid>", naming this process's attempts.
+func DefaultTag() string {
+	return hostTag() + "-" + strconv.Itoa(os.Getpid())
+}
+
+// hostTag is this host's short name, made safe for a file name.
+func hostTag() string {
+	h, err := os.Hostname()
+	if err != nil || h == "" {
+		h = "unknown"
+	}
+	h, _, _ = strings.Cut(h, ".")
+	return strings.Map(func(r rune) rune {
+		if r == '-' || r >= '0' && r <= '9' || r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' {
+			return r
+		}
+		return '_'
+	}, h)
+}
+
+func (j *Job) tag() string {
+	if j.Tag != "" {
+		return j.Tag
+	}
+	return DefaultTag()
 }
 
 // Cmdline is the job's command, naming the final output rather than
@@ -134,15 +167,54 @@ func (j *Job) Result() string {
 	return j.Output
 }
 
-// partial is where result is written until it is complete. Files keep
-// their extension so ffmpeg can still infer the container.
+// partial is where result is written until it is complete:
+// "<result>.partial-<tag>", with a file's extension kept last so ffmpeg
+// can still infer the container.
 func (j *Job) partial() string {
+	return j.partialFor(j.tag())
+}
+
+func (j *Job) partialFor(tag string) string {
 	r := j.Result()
 	if j.isPattern() {
-		return r + ".partial"
+		return r + ".partial-" + tag
 	}
 	ext := filepath.Ext(r)
-	return strings.TrimSuffix(r, ext) + ".partial" + ext
+	return strings.TrimSuffix(r, ext) + ".partial-" + tag + ext
+}
+
+// removeOwnStalePartials deletes partials of j left by earlier attempts
+// on this host, such as a run that was killed. Other hosts' partials
+// may still be in use, so they're left to whoever owns them. The
+// caller holds the video's lock, so no other attempt here is running.
+func (j *Job) removeOwnStalePartials() {
+	allDigits := func(s string) bool {
+		return s != "" && strings.Trim(s, "0123456789") == ""
+	}
+	own := j.partial()
+	prefix, suffix := j.partialFor(hostTag()+"-"), ""
+	if !j.isPattern() {
+		ext := filepath.Ext(j.Result())
+		prefix = strings.TrimSuffix(prefix, ext)
+		suffix = ext
+	}
+	dir := filepath.Dir(prefix)
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	base := filepath.Base(prefix)
+	for _, e := range entries {
+		name := e.Name()
+		p := filepath.Join(dir, name)
+		// Only "<host>-<pid>" tags: "fs2-" mustn't match host "fs2-new".
+		pid, ok := strings.CutPrefix(name, base)
+		if pid, ok = strings.CutSuffix(pid, suffix); !ok || p == own || !allDigits(pid) {
+			continue
+		}
+		slog.Debug("Removing a stale partial output", "path", p)
+		os.RemoveAll(p)
+	}
 }
 
 // writePath is the output argument ffmpeg is given.
@@ -220,6 +292,7 @@ func (b *Batch) Run(ctx context.Context, r Runner) error {
 		return err
 	}
 	for _, j := range b.Jobs {
+		j.removeOwnStalePartials()
 		dir := filepath.Dir(j.writePath())
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return fmt.Errorf("creating output directory: %w", err)

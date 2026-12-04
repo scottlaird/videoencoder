@@ -24,6 +24,7 @@ import (
 	"github.com/scottlaird/videoencoder/internal/ffmpeg"
 	"github.com/scottlaird/videoencoder/internal/probe"
 	"github.com/scottlaird/videoencoder/internal/progress"
+	"github.com/scottlaird/videoencoder/internal/videolock"
 )
 
 func TestForced(t *testing.T) {
@@ -1075,5 +1076,60 @@ func TestEncodeProgress(t *testing.T) {
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("updates = %q, want %q", got, want)
+	}
+}
+
+// TestLogicalPathsAndLock checks that a video can be named by a logical
+// path from the global config's paths:, that plan shows it, and that a
+// render refuses a video someone else has locked.
+func TestLogicalPathsAndLock(t *testing.T) {
+	requireTools(t, "ffmpeg", "ffprobe")
+	lib := t.TempDir()
+	vdir := filepath.Join(lib, "2026")
+	if err := os.MkdirAll(vdir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	makeClip(t, filepath.Join(vdir, "clip.mov"))
+	if err := os.WriteFile(filepath.Join(vdir, "clip.video.yaml"), []byte("sources: {main: clip.mov}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	global := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(global, []byte("paths:\n  lib: "+lib+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	o, err := parseArgs([]string{"plan", "--config", global, "lib:2026"}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out strings.Builder
+	d, _ := testDeps(&out)
+	if err := run(context.Background(), o, d); err != nil {
+		t.Fatalf("plan lib:2026: %v", err)
+	}
+	if !strings.Contains(out.String(), "(lib:2026)") {
+		t.Errorf("plan output doesn't name the logical directory:\n%s", out.String())
+	}
+
+	o, err = parseArgs([]string{"plan", "--config", global, "elsewhere:2026"}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := run(context.Background(), o, d); err == nil || !strings.Contains(err.Error(), `"elsewhere"`) {
+		t.Errorf("plan with an unknown root = %v, want an error naming it", err)
+	}
+
+	held, err := videolock.Acquire(videolock.Path(vdir, "clip"), "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Release()
+	o, err = parseArgs([]string{"--config", global, "--publish=false", "lib:2026"}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var he *videolock.HeldError
+	if err := run(context.Background(), o, d); !errors.As(err, &he) {
+		t.Errorf("render of a locked video = %v, want a *videolock.HeldError", err)
 	}
 }

@@ -233,6 +233,32 @@ Unknown keys are an error, so a typo fails instead of being ignored.
 Relative paths are relative to the directory of the video they belong
 to, and `{name}` in a path is the video's name.
 
+### Logical paths
+
+When the same storage is mounted in different places on different
+machines, the global config can name each tree as a logical root:
+
+```yaml
+# ~/.config/videoencoder/config.yaml on a Linux host
+paths:
+  webvideo: /space/photography/Videos/webvideo
+  backgrounds: /space/photography/Videos/Backgrounds
+```
+
+```yaml
+# the same file on a Mac
+paths:
+  webvideo: /Volumes/photography/Videos/webvideo
+  backgrounds: /Volumes/photography/Videos/Backgrounds
+```
+
+Then `videoencoder webvideo:2026/20261101-foo` works on either one,
+and `plan` shows each video's logical directory next to its real one.
+A root name is lowercase letters, digits, `-` and `_`, starting with a
+letter. When roots nest, a path is named by the deepest one. `paths:`
+is read only from the global config, since it describes the host,
+not the videos; in a `videoencoder.yaml` or sidecar it's an error.
+
 ### A source library
 
 One way to organize videos is a directory per video, with shared
@@ -446,9 +472,20 @@ input's path. So:
 Upgrading ffmpeg doesn't count as a change, so use `--rebuild '*'` if
 you want to re-encode everything with a new version.
 
-Outputs are written under a `.partial` name and renamed when they're
-complete, so an interrupted run never leaves a truncated file that
-looks finished. The rest of the cleanup waits until the new stream is
+Outputs are written under a `.partial-<host>-<pid>` name, such as
+`h264-1080.main.7c3e1a09bd.partial-render1-4182.mp4`, and renamed when
+they're complete, so an interrupted run never leaves a truncated file
+that looks finished. The host and process in the name keep two
+machines building the same output on shared storage from writing the
+same file. A later run on the same host deletes partials left by its
+own killed runs, and leaves other hosts' alone.
+
+While a video is rendered, tuned or published, a lock file,
+`.<name>.videoencoder.lock` next to its config, keeps any other run,
+on this host or another sharing the storage, off it. A second run
+fails with who holds the lock. The holder touches the file every 30
+seconds; a lock untouched for 3 minutes, or whose holder was on this
+host and has exited, is taken over. `plan` doesn't lock. The rest of the cleanup waits until the new stream is
 complete: replaced and removed outputs are deleted then. Each video's
 `<name>.state.json` in its `outdir` records what was built, so a
 deletion only ever touches files that video made, and several videos

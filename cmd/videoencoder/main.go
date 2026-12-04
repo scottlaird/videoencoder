@@ -50,6 +50,7 @@ import (
 	"github.com/scottlaird/videoencoder/internal/progress"
 	"github.com/scottlaird/videoencoder/internal/state"
 	"github.com/scottlaird/videoencoder/internal/tui"
+	"github.com/scottlaird/videoencoder/internal/videolock"
 )
 
 type options struct {
@@ -151,6 +152,7 @@ type deps struct {
 	exec   bench.Executor // for measured commands: tune's encodes and scorings
 	prober probe.Prober
 	stdout io.Writer
+	paths  config.Paths // this host's logical roots
 }
 
 // item is one video to process, with the loader for its config.
@@ -200,7 +202,18 @@ func items(paths []string, base config.Loader) ([]item, error) {
 }
 
 func run(ctx context.Context, o options, d deps) error {
-	its, err := items(o.paths, config.Loader{GlobalPath: o.globalPath, Overrides: o.overrides})
+	paths, err := config.LoadPaths(o.globalPath)
+	if err != nil {
+		return err
+	}
+	d.paths = paths
+	args := make([]string, len(o.paths))
+	for i, p := range o.paths {
+		if args[i], err = paths.Resolve(p); err != nil {
+			return err
+		}
+	}
+	its, err := items(args, config.Loader{GlobalPath: o.globalPath, Overrides: o.overrides})
 	if err != nil {
 		return err
 	}
@@ -219,14 +232,26 @@ func run(ctx context.Context, o options, d deps) error {
 }
 
 // runOne does o.mode's work for one video.
-func runOne(ctx context.Context, o options, d deps, it item) error {
+func runOne(ctx context.Context, o options, d deps, it item) (err error) {
 	r, err := it.loader.Load(it.video)
 	if err != nil {
 		return err
 	}
-	switch o.mode {
-	case "plan":
+	if o.mode == "plan" {
 		return printPlan(ctx, r, d, o.only)
+	}
+	// Everything else writes the video's outputs or sidecar, so only
+	// one process, here or on another host, may do it at a time.
+	lock, err := videolock.Acquire(videolock.Path(it.video.Dir, it.video.Name), o.mode)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if rerr := lock.Release(); err == nil {
+			err = rerr
+		}
+	}()
+	switch o.mode {
 	case "publish":
 		return publishTask(ctx, r, o.prune)
 	case "tune":
@@ -615,7 +640,11 @@ func runPosters(ctx context.Context, d deps, b *built, rebuild string) error {
 
 func printPlan(ctx context.Context, r *config.Resolved, d deps, only string) error {
 	w := d.stdout
-	fmt.Fprintf(w, "# %s in %s\n", r.Name, r.Dir)
+	if logical, ok := d.paths.Logical(r.Dir); ok {
+		fmt.Fprintf(w, "# %s in %s (%s)\n", r.Name, r.Dir, logical)
+	} else {
+		fmt.Fprintf(w, "# %s in %s\n", r.Name, r.Dir)
+	}
 	merged, err := yaml.Dump(r.Merged)
 	if err != nil {
 		return err

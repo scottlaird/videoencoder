@@ -56,6 +56,8 @@ type Config struct {
 type layer struct {
 	Config `yaml:",inline"`
 	Videos map[string]any `yaml:"videos"`
+	// Paths is read only from the global config, by LoadPaths.
+	Paths Paths `yaml:"paths"`
 }
 
 // Tune says how "videoencoder tune" picks rendition qualities.

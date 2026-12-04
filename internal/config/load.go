@@ -163,7 +163,7 @@ func (l *Loader) layers(v Video) ([]source, error) {
 			return nil, err
 		}
 		if n != nil {
-			layers = append(layers, source{l.GlobalPath, withoutKey(n, "videos")})
+			layers = append(layers, source{l.GlobalPath, withoutKey(withoutKey(n, "videos"), "paths")})
 		}
 	}
 
@@ -176,6 +176,9 @@ func (l *Loader) layers(v Video) ([]source, error) {
 		}
 		if n == nil {
 			continue
+		}
+		if mappingValue(n, "paths") != nil {
+			return nil, fmt.Errorf("%s: paths: belongs in the global config, since it says where this host mounts each root", path)
 		}
 		layers = append(layers, source{path, withoutKey(n, "videos")})
 		if dir == v.Dir {
@@ -196,6 +199,9 @@ func (l *Loader) layers(v Video) ([]source, error) {
 	if n != nil {
 		if mappingValue(n, "videos") != nil {
 			return nil, fmt.Errorf("%s: a sidecar can't define videos", sidecar)
+		}
+		if mappingValue(n, "paths") != nil {
+			return nil, fmt.Errorf("%s: paths: belongs in the global config, since it says where this host mounts each root", sidecar)
 		}
 		layers = append(layers, source{sidecar, n})
 	}

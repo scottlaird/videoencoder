@@ -45,6 +45,7 @@ func newJob(dir, slot, key string, args ...string) *Job {
 		Slot:   slot,
 		Key:    key,
 		Source: "src1",
+		Tag:    "h-1",
 	}
 }
 
@@ -74,11 +75,11 @@ func TestCmdline(t *testing.T) {
 
 func TestPaths(t *testing.T) {
 	tests := []struct{ output, result, partial, write string }{
-		{"d/video.k.mp4", "d/video.k.mp4", "d/video.k.partial.mp4", "d/video.k.partial.mp4"},
-		{"d/thumbs.k/%d.jpg", "d/thumbs.k", "d/thumbs.k.partial", "d/thumbs.k.partial/%d.jpg"},
+		{"d/video.k.mp4", "d/video.k.mp4", "d/video.k.partial-h-1.mp4", "d/video.k.partial-h-1.mp4"},
+		{"d/thumbs.k/%d.jpg", "d/thumbs.k", "d/thumbs.k.partial-h-1", "d/thumbs.k.partial-h-1/%d.jpg"},
 	}
 	for _, tt := range tests {
-		j := &Job{Output: tt.output}
+		j := &Job{Output: tt.output, Tag: "h-1"}
 		if j.Result() != tt.result || j.partial() != tt.partial || j.writePath() != tt.write {
 			t.Errorf("%s: result %q partial %q write %q", tt.output, j.Result(), j.partial(), j.writePath())
 		}
@@ -103,8 +104,8 @@ func TestBatchRun(t *testing.T) {
 	}
 	want := []string{
 		"ffmpeg", "-y", "-i", filepath.Join(dir, "in.mov"),
-		"-c:v", "libx264", filepath.Join(dir, "out", "a.k1.partial.mp4"),
-		"-c:v", "libx265", filepath.Join(dir, "out", "b.k1.partial.mp4"),
+		"-c:v", "libx264", filepath.Join(dir, "out", "a.k1.partial-h-1.mp4"),
+		"-c:v", "libx265", filepath.Join(dir, "out", "b.k1.partial-h-1.mp4"),
 	}
 	if len(r.calls) != 1 || !slices.Equal(r.calls[0], want) {
 		t.Errorf("ran %q, want one call %q", r.calls, want)
@@ -157,7 +158,7 @@ func TestBatchRunPattern(t *testing.T) {
 	if err := RunIfNeeded(context.Background(), &fakeRunner{}, b.Manifest, j, false); err != nil {
 		t.Fatal(err)
 	}
-	if !exists(filepath.Join(dir, "out", "thumbs.k1", "1.jpg")) || exists(filepath.Join(dir, "out", "thumbs.k1.partial")) {
+	if !exists(filepath.Join(dir, "out", "thumbs.k1", "1.jpg")) || exists(j.partial()) {
 		t.Error("pattern output wasn't moved into place as a directory")
 	}
 }
@@ -251,5 +252,50 @@ func TestQuietEnv(t *testing.T) {
 				t.Errorf("QuietEnv() overrode a %s already set", tt.name)
 			}
 		})
+	}
+}
+
+func TestDefaultTag(t *testing.T) {
+	j := &Job{Output: "d/video.k.mp4"}
+	tag := DefaultTag()
+	if got, want := j.partial(), "d/video.k.partial-"+tag+".mp4"; got != want {
+		t.Errorf("partial() = %q, want %q", got, want)
+	}
+	if strings.ContainsAny(tag, "/. ") {
+		t.Errorf("DefaultTag() = %q, want no path separators, dots or spaces", tag)
+	}
+}
+
+func TestStalePartials(t *testing.T) {
+	dir := t.TempDir()
+	j := newJob(dir, "a", "k1")
+	j.Tag = hostTag() + "-2"
+	out := filepath.Join(dir, "out")
+	if err := os.MkdirAll(out, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// One left by a killed run here, one by another host's run that
+	// may still be going, and an unrelated file.
+	mine := filepath.Join(out, "a.k1.partial-"+hostTag()+"-1.mp4")
+	theirs := filepath.Join(out, "a.k1.partial-elsewhere-1.mp4")
+	other := filepath.Join(out, "b.k1.partial-"+hostTag()+"-1.mp4")
+	longer := filepath.Join(out, "a.k1.partial-"+hostTag()+"-new-1.mp4") // host "<us>-new"
+	for _, p := range []string{mine, theirs, other, longer} {
+		if err := os.WriteFile(p, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	b := Batch{Manifest: manifest(t, dir)}
+	if _, err := b.AddIfNeeded(j); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Run(context.Background(), &fakeRunner{}); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := [4]bool{exists(mine), exists(theirs), exists(other), exists(longer)}, [4]bool{false, true, true, true}; got != want {
+		t.Errorf("after Run: mine, theirs, other, longer exist = %v, want %v", got, want)
+	}
+	if !exists(j.Output) {
+		t.Error("output missing")
 	}
 }
