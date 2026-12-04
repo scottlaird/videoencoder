@@ -1,6 +1,7 @@
 // Package master is the cluster's master: the API workers and clients
-// call over mutual TLS, and the read-only status page. So far it knows
-// its workers and has no work to hand out.
+// call over mutual TLS, and the read-only status page. It hands tasks
+// to workers as leases: RunTask queues one and waits for its result,
+// and Runner turns ffmpeg commands into tasks.
 package master
 
 import (
@@ -20,6 +21,7 @@ import (
 
 	"github.com/scottlaird/videoencoder/internal/cluster/api"
 	"github.com/scottlaird/videoencoder/internal/cluster/pki"
+	"github.com/scottlaird/videoencoder/internal/config"
 )
 
 // Master serves the API.
@@ -29,18 +31,30 @@ type Master struct {
 	Server   *pki.Keypair // the master's own certificate and key
 	// Version is this build's version, shown on the status page.
 	Version string
+	// Paths maps logical roots to this host's mount points, for the
+	// paths in tasks.
+	Paths config.Paths
 
-	// now and poll are replaced in tests.
+	// now, poll and ttl are replaced in tests.
 	now  func() time.Time
 	poll time.Duration // how long a lease request is held open
+	ttl  time.Duration // how long a lease lasts without a heartbeat
 
 	mu      sync.Mutex
 	workers map[string]*workerState
+	queue   []*task
+	leases  map[string]*leaseState
+	kick    chan struct{} // closed when the queue changes
 }
 
 type workerState struct {
 	api.Worker
 	polling int // lease requests outstanding
+}
+
+// connected reports whether w has talked to the master recently.
+func (w *workerState) connected(now time.Time) bool {
+	return w.polling > 0 || now.Sub(w.LastSeen) < connectedWithin
 }
 
 // connectedWithin is how recently a worker must have talked to the
@@ -49,7 +63,8 @@ const connectedWithin = api.LeasePoll + 15*time.Second
 
 // New makes a master.
 func New(ca *pki.CA, registry *pki.Registry, server *pki.Keypair, version string) *Master {
-	return &Master{CA: ca, Registry: registry, Server: server, Version: version, now: time.Now, poll: api.LeasePoll, workers: map[string]*workerState{}}
+	return &Master{CA: ca, Registry: registry, Server: server, Version: version, now: time.Now, poll: api.LeasePoll, ttl: api.LeaseTTL,
+		workers: map[string]*workerState{}, leases: map[string]*leaseState{}, kick: make(chan struct{})}
 }
 
 // TLSConfig is the API listener's TLS config.
@@ -62,6 +77,9 @@ func (m *Master) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("POST "+api.PathHello, m.role(pki.RoleWorker, m.hello))
 	mux.Handle("POST "+api.PathLease, m.role(pki.RoleWorker, m.lease))
+	mux.Handle("POST "+api.PathLeases+"{id}/heartbeat", m.role(pki.RoleWorker, m.heartbeat))
+	mux.Handle("POST "+api.PathLeases+"{id}/complete", m.role(pki.RoleWorker, m.complete))
+	mux.Handle("POST "+api.PathLeases+"{id}/fail", m.role(pki.RoleWorker, m.fail))
 	mux.Handle("POST "+api.PathRenew, m.role("", m.renew))
 	mux.Handle("GET "+api.PathWorkers, m.role(pki.RoleClient, m.listWorkers))
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
@@ -119,16 +137,39 @@ func (m *Master) hello(w http.ResponseWriter, r *http.Request, id pki.Identity) 
 		wk = &workerState{Worker: api.Worker{Name: id.Name, State: "ready"}}
 		m.workers[id.Name] = wk
 	}
-	wk.Version, wk.Facts, wk.Cost = h.Version, h.Facts, h.Cost
+	wk.Version, wk.Facts, wk.Cost, wk.Roots = h.Version, h.Facts, h.Cost, orEmpty(h.Roots)
 	if wk.Cost <= 0 {
 		wk.Cost = 1
 	}
 	wk.Since, wk.LastSeen = now, now
+	// A worker that says hello runs only the leases it lists. Any other
+	// lease the master thinks it holds is gone: requeue its task now
+	// rather than waiting for it to expire.
+	reply := api.HelloReply{Adopt: []string{}, Kill: []string{}, Heartbeat: int(api.HeartbeatEvery / time.Second)}
+	for _, ls := range m.leases {
+		if ls.worker != id.Name || !ls.current {
+			continue
+		}
+		if slices.Contains(h.Leases, ls.id) {
+			continue
+		}
+		slog.Info("Worker restarted without a lease; requeueing its task", "worker", id.Name, "task", ls.task.label)
+		ls.current, ls.ended = false, now
+		if !ls.task.cancelled {
+			m.requeueLocked(ls.task)
+		}
+	}
+	for _, l := range h.Leases {
+		if ls := m.leases[l]; ls != nil && ls.worker == id.Name && ls.current && !ls.task.cancelled {
+			reply.Adopt = append(reply.Adopt, l)
+		} else {
+			reply.Kill = append(reply.Kill, l)
+		}
+	}
+	m.kickLocked()
 	m.mu.Unlock()
-	slog.Info("Worker said hello", "worker", id.Name, "version", h.Version, "leases", len(h.Leases))
-	// There's no work yet, so any lease a worker still runs is one this
-	// master doesn't know: stop it.
-	api.WriteJSON(w, http.StatusOK, api.HelloReply{Adopt: []string{}, Kill: orEmpty(h.Leases), Heartbeat: 5})
+	slog.Info("Worker said hello", "worker", id.Name, "version", h.Version, "roots", h.Roots, "leases", len(h.Leases))
+	api.WriteJSON(w, http.StatusOK, reply)
 	return nil
 }
 
@@ -139,9 +180,9 @@ func orEmpty(s []string) []string {
 	return s
 }
 
-// lease holds the request open for api.LeasePoll and answers 204,
-// since there's no work to hand out yet. Held open, it also tells the
-// master the worker is alive.
+// lease hands the worker the first queued task it can run, waiting up
+// to api.LeasePoll for one before answering 204. Held open, it also
+// tells the master the worker is alive.
 func (m *Master) lease(w http.ResponseWriter, r *http.Request, id pki.Identity) *api.Error {
 	var req api.LeaseRequest
 	if e := decode(r, &req); e != nil {
@@ -164,9 +205,22 @@ func (m *Master) lease(w http.ResponseWriter, r *http.Request, id pki.Identity) 
 	}()
 	t := time.NewTimer(m.poll)
 	defer t.Stop()
-	select {
-	case <-t.C:
-	case <-r.Context().Done():
+	for {
+		m.mu.Lock()
+		l := m.nextLocked(wk)
+		kick := m.kick
+		m.mu.Unlock()
+		if l != nil {
+			api.WriteJSON(w, http.StatusOK, l)
+			return nil
+		}
+		select {
+		case <-kick:
+			continue
+		case <-t.C:
+		case <-r.Context().Done():
+		}
+		break
 	}
 	w.Header().Set(api.ProtocolHeader, api.Protocol)
 	w.WriteHeader(http.StatusNoContent)
@@ -217,7 +271,13 @@ func (m *Master) Workers() []api.Worker {
 	for _, name := range slices.Sorted(maps.Keys(m.workers)) {
 		wk := m.workers[name]
 		w := wk.Worker
-		w.Connected = wk.polling > 0 || now.Sub(wk.LastSeen) < connectedWithin
+		w.Connected = wk.connected(now)
+		for _, ls := range m.leases {
+			if ls.current && ls.worker == name {
+				r := ls.running()
+				w.Task = &r
+			}
+		}
 		out = append(out, w)
 	}
 	return out
@@ -266,6 +326,7 @@ func (m *Master) Serve(ctx context.Context, ln net.Listener) error {
 		// seeing in the log.
 		ErrorLog: slog.NewLogLogger(slog.Default().Handler(), slog.LevelInfo),
 	}
+	go m.expireLoop(ctx)
 	return serve(ctx, srv, tls.NewListener(ln, srv.TLSConfig))
 }
 

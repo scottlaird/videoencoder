@@ -19,14 +19,16 @@ var statusPage []byte
 // Status is what the status page shows. It holds nothing secret:
 // names, facts and progress, never certificates, keys or credentials.
 type Status struct {
-	Version string       `json:"version"`
-	Now     time.Time    `json:"now"`
-	Workers []api.Worker `json:"workers"`
+	Version string        `json:"version"`
+	Now     time.Time     `json:"now"`
+	Workers []api.Worker  `json:"workers"`
+	Running []api.Running `json:"running"`
+	Queued  int           `json:"queued"`
 }
 
 // Status is the master's current status.
 func (m *Master) Status() Status {
-	return Status{Version: m.Version, Now: m.now(), Workers: m.Workers()}
+	return Status{Version: m.Version, Now: m.now(), Workers: m.Workers(), Running: m.Running(), Queued: m.Queued()}
 }
 
 // StatusHandler is the read-only status page. It's a separate mux from

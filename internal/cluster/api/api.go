@@ -62,6 +62,9 @@ type Hello struct {
 	Leases []string `json:"leases"`
 	// Cost is the cost factor from worker.yaml; 0 means 1.
 	Cost float64 `json:"cost,omitempty"`
+	// Roots are the logical roots the worker maps: the trees it can
+	// reach, and so gets tasks for.
+	Roots []string `json:"roots"`
 }
 
 // HelloReply is the master's answer to Hello.
@@ -101,6 +104,20 @@ type Worker struct {
 	// Since is when it last said hello.
 	Since time.Time `json:"since"`
 	State string    `json:"state"` // "ready", "paused" or "draining"
+	Roots []string  `json:"roots"`
+	// Task is what it's running, if anything, and how far it has got.
+	Task     *Running `json:"task,omitempty"`
+	Finished int      `json:"finished"` // tasks completed since it said hello
+	Failed   int      `json:"failed"`
+}
+
+// Running is a leased task, as clients and the status page see it.
+type Running struct {
+	Lease    string    `json:"lease"`
+	Label    string    `json:"label"`
+	Worker   string    `json:"worker"`
+	Started  time.Time `json:"started"`
+	Progress Heartbeat `json:"progress"`
 }
 
 // WriteError writes e as the reply.

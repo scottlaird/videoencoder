@@ -684,8 +684,8 @@ and CORS headers that allow your site's origin and the `Range` header.
 
 videoencoder is growing a mode where one host, the master, hands encodes
 to several workers sharing storage. So far there's enrollment, a master
-that workers connect to, and status; the master has no work to hand out
-yet.
+that workers connect to, status, and the machinery for running ffmpeg on
+workers; nothing submits work to it yet.
 
 ```
 videoencoder cluster init --addr scottdesk.internal,10.0.0.72   # on the master, once
@@ -721,12 +721,33 @@ renews its own. Every key and certificate is ML-DSA-65, and the API's
 TLS 1.3 key exchange is pinned to the X25519MLKEM768 hybrid, so nothing
 in the cluster depends on classical signatures or key exchange alone.
 
+The master runs ffmpeg on workers through a runner that stands in for
+the local one, so the rest of videoencoder doesn't change. Each command
+becomes a task leased to one worker at a time. Paths in it are written
+by logical root (`{{root:webvideo}}/2026/...`) and mapped through each
+worker's own `paths:`, so a worker gets only tasks for trees it mounts.
+Its inputs' sizes are checked first, so a wrong or stale mount fails
+before ffmpeg starts. A task names its tool, not a binary: workers run
+only `ffmpeg`, from `ffmpeg:` in `worker.yaml` or the `PATH`.
+
+Each attempt writes its own partial files, named for the worker and
+lease, so two attempts at one task never share a file. The worker
+heartbeats every 5 seconds. A lease with no heartbeat for 60 seconds is
+given to another worker, and a worker that can't reach the master for
+that long stops the task. When an attempt succeeds, the master renames
+its partials into place; a late duplicate's output is deleted. A task
+that fails moves to another worker if there is one, and after three
+failures the error, with the end of ffmpeg's stderr, goes back to
+whatever submitted it. Cancelling stops the running ffmpeg and removes
+its partials.
+
 The master also serves a read-only status page on port 8480 (in
 `master.yaml`, `status: {listen: "127.0.0.1:8480"}` moves it, `""` turns
 it off, and `tls: true` serves it over HTTPS). It needs no certificate,
 since it can't change anything: it's a separate listener with none of
 the API's handlers, answering only `GET /`, `/status.json` and
-`/events`. With `tls: true` it presents the master's ML-DSA
+`/events`. It shows the workers, the roots each maps, the tasks running
+and how far each has got, and how many are waiting. With `tls: true` it presents the master's ML-DSA
 certificate from the cluster's private CA, which browsers won't trust,
 and most can't verify at all yet; plain HTTP is the default for that
 reason.

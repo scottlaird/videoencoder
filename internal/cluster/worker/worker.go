@@ -1,8 +1,8 @@
 // Package worker is a cluster worker: it dials the master, says hello,
 // and keeps a lease request outstanding while it has room for work.
 // Workers never listen; everything they do starts with a request to
-// the master. So far the master has no work to hand out, so a worker
-// only stays connected and keeps its certificate renewed.
+// the master. A worker runs one leased task at a time, heartbeating
+// it, and keeps its certificate renewed.
 package worker
 
 import (
@@ -10,15 +10,18 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/scottlaird/videoencoder/internal/cluster/api"
 	"github.com/scottlaird/videoencoder/internal/cluster/pki"
+	"github.com/scottlaird/videoencoder/internal/config"
 )
 
 // Worker is one worker's connection to the master.
@@ -28,6 +31,16 @@ type Worker struct {
 	Version string
 	Facts   map[string]string
 	Cost    float64
+	// Paths maps logical roots to this host's mount points; the roots
+	// it maps are the trees it gets tasks for.
+	Paths config.Paths
+	// Tools maps a task's tool, such as "ffmpeg", to the binary to run.
+	Tools map[string]string
+	// Exec runs a task's command; nil runs it as a subprocess.
+	Exec ExecFunc
+	// HeartbeatEvery is how often to heartbeat a running task; default
+	// api.HeartbeatEvery.
+	HeartbeatEvery time.Duration
 
 	// RenewEvery is how often to check whether the certificate is due
 	// for renewal; default an hour.
@@ -74,7 +87,7 @@ func (w *Worker) Run(ctx context.Context) error {
 // session says hello and then polls for leases until something fails.
 func (w *Worker) session(ctx context.Context) error {
 	var reply api.HelloReply
-	hello := api.Hello{Version: w.Version, Facts: w.Facts, Leases: []string{}, Cost: w.Cost}
+	hello := api.Hello{Version: w.Version, Facts: w.Facts, Leases: []string{}, Cost: w.Cost, Roots: slices.Sorted(maps.Keys(w.Paths))}
 	if _, err := w.Client.Do(ctx, http.MethodPost, api.PathHello, hello, &reply); err != nil {
 		return err
 	}
@@ -82,14 +95,13 @@ func (w *Worker) session(ctx context.Context) error {
 	w.Backoff.Reset()
 	for {
 		req := api.LeaseRequest{Free: map[string]float64{"threads": float64(runtime.NumCPU())}}
-		got, err := w.Client.Do(ctx, http.MethodPost, api.PathLease, req, nil)
+		var l api.Lease
+		got, err := w.Client.Do(ctx, http.MethodPost, api.PathLease, req, &l)
 		if err != nil {
 			return err
 		}
 		if got {
-			// No lease kinds exist yet; a master that sends one is newer
-			// than this worker.
-			slog.Warn("The master offered work this worker can't do yet; update videoencoder")
+			w.runLease(ctx, l)
 		}
 	}
 }
