@@ -174,3 +174,18 @@ func TestBatchRunProgress(t *testing.T) {
 		t.Errorf("without Progress: %d runs, RunProgress called %v; want 1 run, Run not RunProgress", len(r.calls), r.called)
 	}
 }
+
+func TestUsageReported(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs a shell")
+	}
+	var got Usage
+	ctx := WithUsage(context.Background(), func(u Usage) { got = u })
+	// A command that burns a little CPU and memory.
+	if err := (ExecRunner{}).Run(ctx, []string{"/bin/sh", "-c", "i=0; while [ $i -lt 20000 ]; do i=$((i+1)); done"}); err != nil {
+		t.Fatal(err)
+	}
+	if got.CPU <= 0 || got.PeakRSS < 100<<10 {
+		t.Errorf("usage = %+v, want some CPU and at least 100 KB", got)
+	}
+}

@@ -127,6 +127,10 @@ type Worker struct {
 	InUse    Resources `json:"in_use"`
 	Finished int       `json:"finished"` // tasks completed since it said hello
 	Failed   int       `json:"failed"`
+	// Speeds are how fast it is by encoder family, relative to a
+	// typical 16-thread worker: 2 is twice as fast. Learned from the
+	// tasks it finishes, or estimated from its budget until then.
+	Speeds map[string]float64 `json:"speeds,omitempty"`
 }
 
 // Running is a leased task, as clients and the status page see it.

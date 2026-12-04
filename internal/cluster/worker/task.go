@@ -237,7 +237,11 @@ func (w *Worker) runLease(ctx, runCtx context.Context, h *held) {
 
 	stderr := &tail{n: stderrTail}
 	start := time.Now()
-	err := w.exec()(runCtx, p.argv, l.Task.Total, func(pr ffmpeg.Progress) {
+	var usage api.Usage
+	execCtx := ffmpeg.WithUsage(runCtx, func(u ffmpeg.Usage) {
+		usage = api.Usage{CPU: u.CPU, PeakRSS: u.PeakRSS}
+	})
+	err := w.exec()(execCtx, p.argv, l.Task.Total, func(pr ffmpeg.Progress) {
 		mu.Lock()
 		last = api.Heartbeat{Encoded: pr.Encoded, Total: pr.Total, Elapsed: pr.Elapsed}
 		mu.Unlock()
@@ -248,8 +252,8 @@ func (w *Worker) runLease(ctx, runCtx context.Context, h *held) {
 	elapsed := time.Since(start)
 
 	if err == nil && reason == "" {
-		log.Info("Task done", "elapsed", elapsed.Round(time.Second))
-		w.report(ctx, l.ID, "complete", api.Complete{Elapsed: elapsed})
+		log.Info("Task done", "elapsed", elapsed.Round(time.Second), "cpu", usage.CPU.Round(time.Second), "peak_rss_mb", usage.PeakRSS>>20)
+		w.report(ctx, l.ID, "complete", api.Complete{Elapsed: elapsed, Usage: usage})
 		return
 	}
 	for _, path := range p.partials {
@@ -261,7 +265,7 @@ func (w *Worker) runLease(ctx, runCtx context.Context, h *held) {
 	if ctx.Err() != nil {
 		return // the worker is stopping; the lease will expire
 	}
-	f := api.Fail{Class: api.FailTask, Stderr: stderr.String(), Elapsed: elapsed, Exit: -1}
+	f := api.Fail{Class: api.FailTask, Stderr: stderr.String(), Elapsed: elapsed, Exit: -1, Usage: usage}
 	switch reason {
 	case api.HeartbeatCancel:
 		f.Class, f.Message = api.FailCancelled, "cancelled"

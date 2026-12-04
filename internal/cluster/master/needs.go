@@ -14,12 +14,16 @@ import (
 // runs it, from its arguments: the encoders each output uses, and the
 // threads, memory and device sessions they take. args follow the tool
 // name, and isOutput picks out the output paths that end each output's
-// options.
+// options. mem is how much memory a software encoder takes at a height;
+// nil means memoryFor.
 //
 // The estimates are rough by design: enough to keep an 8K AV1 ladder
 // off a small host and to run a few small tasks side by side. Later
 // they're corrected by what workers report.
-func needsOf(args []string, isOutput func(string) bool) api.Needs {
+func needsOf(args []string, isOutput func(string) bool, mem func(encoder string, height int) float64) api.Needs {
+	if mem == nil {
+		mem = memoryFor
+	}
 	r := api.Resources{Threads: 2, MemoryGB: 1, Sessions: map[string]int{}} // decoding the input
 	encoders := map[string]bool{}
 	start := 0
@@ -48,7 +52,7 @@ func needsOf(args []string, isOutput func(string) bool) api.Needs {
 			r.MemoryGB += 0.5
 		default:
 			r.Threads += threadsFor(o.height)
-			r.MemoryGB += memoryFor(o.video, o.height)
+			r.MemoryGB += mem(o.video, o.height)
 		}
 	}
 	if len(r.Sessions) == 0 {

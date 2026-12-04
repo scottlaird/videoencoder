@@ -37,7 +37,7 @@
   <div class="empty" id="nogoals" hidden>No goals.</div>
   <h2>Workers</h2>
   <div class="scroll"><table>
-    <thead><tr><th>Worker</th><th>State</th><th>Platform</th><th>CPUs</th><th>Memory</th><th>ffmpeg</th><th>Hardware</th><th>In use</th><th>Roots</th><th>Cost</th><th>Done</th><th>Failed</th><th>Last seen</th></tr></thead>
+    <thead><tr><th>Worker</th><th>State</th><th>Platform</th><th>CPUs</th><th>Memory</th><th>ffmpeg</th><th>Hardware</th><th>In use</th><th>Roots</th><th>Speeds</th><th>Cost</th><th>Done</th><th>Failed</th><th>Last seen</th></tr></thead>
     <tbody id="workers"></tbody>
   </table></div>
   <div class="empty" id="none" hidden>No workers have connected since the master started.</div>
@@ -134,12 +134,18 @@ function render(st) {
       cell(((w.caps || {}).devices || []).map((d) => d.kind + (d.model ? " " + d.model : "") + " ×" + d.sessions).join(", ") || "none"),
       cell(inUse(w), "num"),
       cell((w.roots || []).join(", ") || "none"),
+      cell(speeds(w.speeds)),
       cell(String(w.cost), "num"),
       cell(String(w.finished || 0), "num"),
       cell(String(w.failed || 0), "num"),
       cell(ago(w.last_seen, now)));
     body.append(tr);
   }
+}
+// speeds lists learned speeds, relative to a typical 16-thread host.
+function speeds(s) {
+  const fams = Object.keys(s || {}).filter((f) => f !== "decode").sort();
+  return fams.map((f) => f + " " + s[f].toFixed(1) + "×").join(", ") || "not yet";
 }
 function connect() {
   const es = new EventSource("events");

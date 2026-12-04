@@ -7,11 +7,14 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/scottlaird/videoencoder/internal/cluster/api"
 	"github.com/scottlaird/videoencoder/internal/ffmpeg"
+	"github.com/scottlaird/videoencoder/internal/probe"
 )
 
 // Runner is an ffmpeg.ProgressRunner that runs ffmpeg commands on
@@ -29,6 +32,12 @@ type Runner struct {
 	Local ffmpeg.Runner
 	// Tag is the batch's partial tag; "" means ffmpeg.DefaultTag().
 	Tag string
+	// Prober, if set, probes a command's input so the master can
+	// estimate its work and learn each worker's speed.
+	Prober probe.Prober
+
+	mu     sync.Mutex
+	probed map[string]source // by input path and size
 }
 
 func (r *Runner) Run(ctx context.Context, argv []string) error {
@@ -44,7 +53,7 @@ func (r *Runner) RunProgress(ctx context.Context, argv []string, total time.Dura
 		}
 		return r.Local.Run(ctx, argv)
 	}
-	spec, outs, err := r.task(argv[1:], total)
+	spec, outs, err := r.task(ctx, argv[1:], total)
 	if err != nil {
 		return err
 	}
@@ -80,7 +89,7 @@ type output struct {
 
 // task turns ffmpeg's arguments into a task, with paths by logical
 // root and partial outputs named per attempt.
-func (r *Runner) task(args []string, total time.Duration) (api.Task, []output, error) {
+func (r *Runner) task(ctx context.Context, args []string, total time.Duration) (api.Task, []output, error) {
 	tag := r.Tag
 	if tag == "" {
 		tag = ffmpeg.DefaultTag()
@@ -118,8 +127,51 @@ func (r *Runner) task(args []string, total time.Duration) (api.Task, []output, e
 	if len(outs) == 0 {
 		return api.Task{}, nil, errors.New("an ffmpeg command with no partial outputs can't run on a worker")
 	}
-	spec.Needs = needsOf(args, func(a string) bool { return strings.Contains(a, marker) })
+	isOutput := func(a string) bool { return strings.Contains(a, marker) }
+	r.M.mu.Lock()
+	spec.Needs = needsOf(args, isOutput, r.M.memoryLocked)
+	r.M.mu.Unlock()
+	if src, ok := r.source(ctx, args); ok {
+		spec.Work = workOf(args, isOutput, src)
+	}
 	return spec, outs, nil
+}
+
+// source probes the command's first input, remembering what it found.
+func (r *Runner) source(ctx context.Context, args []string) (source, bool) {
+	i := slices.Index(args, "-i")
+	if r.Prober == nil || i < 0 || i+1 >= len(args) {
+		return source{}, false
+	}
+	path := args[i+1]
+	st, err := os.Stat(path)
+	if err != nil || !st.Mode().IsRegular() {
+		return source{}, false
+	}
+	key := fmt.Sprintf("%s\x00%d", path, st.Size())
+	r.mu.Lock()
+	src, ok := r.probed[key]
+	r.mu.Unlock()
+	if ok {
+		return src, true
+	}
+	vd, err := r.Prober.Probe(ctx, path)
+	if err != nil || vd.Height == 0 {
+		slog.Debug("Couldn't probe a task's input; its work is unknown", "path", path, "err", err)
+		return source{}, false
+	}
+	fps := vd.FPS
+	if fps <= 0 {
+		fps = 30
+	}
+	src = source{width: int(vd.Width), height: int(vd.Height), frames: vd.Duration.Seconds() * fps}
+	r.mu.Lock()
+	if r.probed == nil {
+		r.probed = map[string]source{}
+	}
+	r.probed[key] = src
+	r.mu.Unlock()
+	return src, true
 }
 
 // label names a task by its outputs, for people.

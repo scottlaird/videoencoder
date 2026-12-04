@@ -51,6 +51,11 @@ type Master struct {
 	adoptWait time.Duration // how long an orphan lease waits to be claimed
 	leaseFrom time.Time     // no new leases before this
 
+	// learned is what finished tasks taught the master, kept in
+	// learnedPath if set.
+	learned     learned
+	learnedPath string
+
 	mu      sync.Mutex
 	workers map[string]*workerState
 	queue   []*task
@@ -306,6 +311,7 @@ func (m *Master) Workers() []api.Worker {
 			}
 		}
 		slices.SortFunc(w.Tasks, func(a, b api.Running) int { return a.Started.Compare(b.Started) })
+		w.Speeds = maps.Clone(m.learned.Speeds[name])
 		out = append(out, w)
 	}
 	return out

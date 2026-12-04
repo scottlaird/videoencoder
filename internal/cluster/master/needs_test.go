@@ -46,7 +46,7 @@ func TestNeedsOf(t *testing.T) {
 			memory:   1.7,
 		},
 	} {
-		n := needsOf(tt.args, isOut)
+		n := needsOf(tt.args, isOut, nil)
 		if !slices.Equal(n.Encoders, tt.encoders) {
 			t.Errorf("%s: encoders = %v, want %v", tt.name, n.Encoders, tt.encoders)
 		}

@@ -685,8 +685,8 @@ and CORS headers that allow your site's origin and the `Range` header.
 videoencoder is growing a mode where one host, the master, hands encodes
 to several workers sharing storage. So far there's enrollment, a master
 that workers connect to, renders submitted as goals, and status.
-Workers take what fits their budgets, first come, first served; tuning
-still runs locally.
+Workers take what fits their budgets, and the master hands each task to
+the worker that would finish it soonest; tuning still runs locally.
 
 ```
 videoencoder cluster init --addr scottdesk.internal,10.0.0.72   # on the master, once
@@ -792,6 +792,28 @@ sessions free. Encoder arguments that name a device can say
 `{device}`, such as `args: [-qsv_device, "{device}", ...]`, and the
 worker fills in the device's path.
 
+The master learns how fast each worker is. Every task carries an
+estimate of its work: decoding its input plus each output's encode,
+from the input's size and length and rough speeds per encoder family
+(x264, x265, SVT-AV1, each kind of hardware) on a typical 16-thread
+host. When a task finishes, the master compares how long it took with
+what it predicted for that worker and adjusts the worker's speed for
+the families in it: fully the first time, halfway after that. Until
+then a worker's speed is guessed from its thread budget. When a worker
+asks for work, the master estimates for every worker that could run a
+task when it would be free and how long the task would take it,
+multiplied by its `cost:` from `worker.yaml` (1 normally; 3 means it's
+used only when that clearly helps). The asking worker gets the task
+only if its estimate is within 25% of the best; otherwise the task
+waits for the better worker. Speeds are wall time, so a worker that
+runs several tasks at once learns the speeds it has when busy.
+
+Workers also report each task's CPU time and peak memory. When a task
+uses more memory than estimated, the estimate for its encoders at
+those heights is raised to cover what it used. What's learned is kept
+in `learned.json` in the goal directory, and shown by
+`videoencoder workers` and the status page.
+
 In a cluster, a video's work runs at once rather than in turn: each
 source's encodes, the audio and the posters are separate tasks, and
 take as many workers as are free. Packaging still waits for them all.
@@ -800,10 +822,9 @@ If one fails, the rest still finish, so the next run has less to do.
 A local render encodes all of a source's stale renditions with one
 ffmpeg, so the source is decoded once. In a cluster, a big ladder is
 split into batches that run on different workers, when that pays for
-decoding the source again. The master estimates the work from the
-source's size and length and rough speeds for each encoder family on a
-16-thread host. Under 10 minutes, or with only one worker able to run
-it, a ladder stays whole. Otherwise it's split into as many batches as
+decoding the source again. If the fastest worker able to run the whole
+ladder would take under 10 minutes, or only one worker can run it, it
+stays whole. Otherwise it's split into as many batches as
 there are workers that can run part of it, with at least 5 minutes of
 work in each. Renditions for one kind of hardware device stay
 together. The rest go largest first, each onto the batch with the

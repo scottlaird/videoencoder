@@ -4,9 +4,9 @@ import (
 	"cmp"
 	"context"
 	"log/slog"
+	"maps"
 	"math"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/scottlaird/videoencoder/internal/cluster/api"
@@ -52,63 +52,48 @@ func (m *Master) Split(ctx context.Context, s Stage) [][]int {
 	}
 	m.mu.Lock()
 	now := m.now()
-	var caps []api.Caps
+	var ws []splitWorker
 	for _, w := range m.workers {
 		if w.connected(now) {
-			caps = append(caps, w.Caps)
+			ws = append(ws, splitWorker{caps: w.Caps, speeds: maps.Clone(m.learned.Speeds[w.Name])})
 		}
 	}
+	mem := m.memoryLocked
 	m.mu.Unlock()
-	batches := splitStage(s, caps)
+	batches := splitStage(s, ws, func(e string, h int) float64 {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		return mem(e, h)
+	})
 	if len(batches) > 1 {
 		sizes := make([]int, len(batches))
 		for i, b := range batches {
 			sizes[i] = len(b)
 		}
-		slog.Info("Splitting a ladder", "renditions", len(s.Outputs), "batches", sizes, "workers", len(caps))
+		slog.Info("Splitting a ladder", "renditions", len(s.Outputs), "batches", sizes, "workers", len(ws))
 	}
 	return batches
 }
 
-// speeds are rough encoding speeds on a typical 16-thread worker, in
-// megapixel-frames per second, by encoder family: enough to tell a
-// stage of minutes from one of hours. Later they're learned from what
-// workers report.
-var speeds = []struct {
-	match string
-	mpx   float64
-}{
-	{"svtav1", 80}, {"aom", 20}, {"rav1e", 20}, {"x265", 60}, {"x264", 300},
+// splitWorker is a worker as splitting sees it: what it can run, and
+// how fast it is by family where that's been learned (see
+// factorLocked).
+type splitWorker struct {
+	caps   api.Caps
+	speeds map[string]float64
 }
 
-const (
-	decodeSpeed   = 2000 // decoding the source
-	hardwareSpeed = 800  // any hardware encoder
-	defaultSpeed  = 100
-)
-
-// encodeSeconds estimates how long an output with options o takes to
-// encode frames frames of a source height high.
-func encodeSeconds(o outputOpts, srcHeight int, frames float64) float64 {
-	h := o.height
-	if h <= 0 {
-		h = srcHeight
-	}
-	mpx := float64(h) * float64(h) * 16 / 9 / 1e6 * frames
-	switch {
-	case o.video == "":
-		return 0
-	case o.still:
-		return 1
-	case api.DeviceKind(o.video) != "":
-		return mpx / hardwareSpeed
-	}
-	for _, s := range speeds {
-		if strings.Contains(o.video, s.match) {
-			return mpx / s.mpx
+// seconds estimates how long work takes w.
+func (w splitWorker) seconds(work Work) float64 {
+	s := 0.0
+	for f, v := range work {
+		sp, ok := w.speeds[f]
+		if !ok || sp <= 0 {
+			sp = seedFactor(w.caps, f)
 		}
+		s += v / sp
 	}
-	return mpx / defaultSpeed
+	return s
 }
 
 // splitItem is renditions that stay together: one software rendition,
@@ -116,15 +101,17 @@ func encodeSeconds(o outputOpts, srcHeight int, frames float64) float64 {
 // its sessions rather than each holding one.
 type splitItem struct {
 	outputs []int
-	seconds float64
+	work    Work
+	seconds float64   // on a typical worker
 	needs   api.Needs // without decoding
 }
 
 // splitStage divides s into batches for workers with caps:
 //
 //  1. Its cost is one decode plus each rendition's encode.
-//  2. If that's within splitAbove, or fewer than two workers can run
-//     any of it, it stays one batch.
+//  2. If the fastest worker that can run it all would take no more
+//     than splitAbove, or fewer than two workers can run any of it, it
+//     stays one batch.
 //  3. Otherwise it's split into k batches, k the number of workers
 //     that can run some of it, capped so each batch is at least
 //     minBatch of work. Each extra batch costs one more decode.
@@ -133,22 +120,40 @@ type splitItem struct {
 //     the least work that some worker could run with it added.
 //  5. A batch no worker has the memory for is split further, down to
 //     one item.
-func splitStage(s Stage, caps []api.Caps) [][]int {
-	decode := float64(s.Width) * float64(s.Height) * s.Frames / 1e6 / decodeSpeed
-	items := splitItems(s)
-	total := decode
+//
+// mem is memoryFor, with what's been learned; nil means memoryFor.
+func splitStage(s Stage, ws []splitWorker, mem func(string, int) float64) [][]int {
+	src := source{width: s.Width, height: s.Height, frames: s.Frames}
+	decode := workOf(nil, nil, src)["decode"]
+	items := splitItems(s, src, mem)
+	all := Work{"decode": decode}
+	var allNeeds api.Needs
 	for _, it := range items {
-		total += it.seconds
+		for f, v := range it.work {
+			all[f] += v
+		}
+		allNeeds = combine(allNeeds, it.needs)
 	}
+	total := total(all)
+	// The fastest worker that can run the whole stage.
+	fastest := math.Inf(1)
 	eligible := 0
-	for _, c := range caps {
-		if slices.ContainsFunc(items, func(it splitItem) bool { return canRunCaps(it.needs, c) }) {
+	var caps []api.Caps
+	for _, w := range ws {
+		caps = append(caps, w.caps)
+		if slices.ContainsFunc(items, func(it splitItem) bool { return canRunCaps(it.needs, w.caps) }) {
 			eligible++
 		}
+		if canRunCaps(allNeeds, w.caps) {
+			fastest = min(fastest, w.seconds(all))
+		}
+	}
+	if math.IsInf(fastest, 1) {
+		fastest = total
 	}
 	k := min(eligible, len(items), int(total/minBatch.Seconds()))
 	var batches [][]splitItem
-	if total <= splitAbove.Seconds() || k < 2 {
+	if fastest <= splitAbove.Seconds() || k < 2 {
 		batches = [][]splitItem{items}
 	} else {
 		batches = lpt(items, k, decode, caps)
@@ -181,13 +186,15 @@ func splitStage(s Stage, caps []api.Caps) [][]int {
 }
 
 // splitItems groups s's outputs into items.
-func splitItems(s Stage) []splitItem {
+func splitItems(s Stage, src source, mem func(string, int) float64) []splitItem {
 	var items []splitItem
 	byKind := map[string]int{} // device kind → index in items
 	for i, opts := range s.Outputs {
 		o := outputOf(opts)
-		secs := encodeSeconds(o, s.Height, s.Frames)
-		n := needsOf(append(slices.Clone(opts), "out"), func(a string) bool { return a == "out" })
+		w := Work{}
+		outputWork(w, o, src)
+		secs := total(w)
+		n := needsOf(append(slices.Clone(opts), "out"), func(a string) bool { return a == "out" }, mem)
 		// Take decoding back out: a batch pays for it once.
 		n.Resources.Threads -= 2
 		n.Resources.MemoryGB -= 1
@@ -196,12 +203,15 @@ func splitItems(s Stage) []splitItem {
 				it := &items[j]
 				it.outputs = append(it.outputs, i)
 				it.seconds += secs
+				for f, v := range w {
+					it.work[f] += v
+				}
 				it.needs = combine(it.needs, n)
 				continue
 			}
 			byKind[kind] = len(items)
 		}
-		items = append(items, splitItem{outputs: []int{i}, seconds: secs, needs: n})
+		items = append(items, splitItem{outputs: []int{i}, work: w, seconds: secs, needs: n})
 	}
 	return items
 }
