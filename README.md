@@ -803,16 +803,23 @@ changing those. Every tuning stage tunes before any stage renders.
 
 ## Publishing
 
-With `publish.to` set, each render ends by copying the stream to the
-named targets. A target is either a local directory or an
-S3-compatible bucket (SeaweedFS, MinIO, AWS):
+With `publish.to` set, each render ends by delivering the stream, or
+a files output's files, to the named targets. A target is one of:
+
+- `dir`: a local directory, which gets copies.
+- `link`: a local directory, which gets hard links. It falls back to
+  copies where it can't link, such as across filesystems.
+- `s3`: an S3-compatible bucket (SeaweedFS, MinIO, AWS).
+- `command`: one of the host's delivery commands, described below.
 
 ```yaml
 publish:
   to: [seaweed]
   targets:
     www:     {dir: /srv/www/videos/{name}}
+    plex:    {link: /space/plex/Backgrounds}
     seaweed: {s3: {bucket: video, prefix: "{name}/"}}
+    deck1:   {command: {name: hyperdeck, params: {host: hyperdeck1, path: /sd1/}}}
 ```
 
 - **What's uploaded.** Only new or changed files. Manifests go last,
@@ -830,6 +837,36 @@ publish:
 
 To serve a bucket straight to browsers, it needs public read access
 and CORS headers that allow your site's origin and the `Range` header.
+
+A delivery command is defined only in the host's own config, under
+`commands:` in `~/.config/videoencoder/config.yaml`, the same as
+`paths:`. On a cluster, that's the master's config, since publishing
+runs on the master. A tree's `videoencoder.yaml` or a sidecar can name
+a command and fill in its parameters, but can't define one. So
+whoever can write a tree can choose ffmpeg arguments, but can never
+choose a program for the master to run.
+
+```yaml
+commands:
+  hyperdeck:
+    argv: [lftp, -e, 'mirror -c -e -I "*.HD.mov" -R {dir}/ {path};quit;', "{host}"]
+```
+
+In `argv`:
+
+- `{name}` is the video's name, and `{dir}` its `streamdir`.
+- An argument that is exactly `{files}` becomes one argument per file
+  in the stream.
+- Any other `{param}` must be given by the target's `params`, and the
+  target can give no others.
+
+Parameter values may only contain letters, digits and `. _ / : @ + = ,
+-`, and can't start with `-`. That way a value can't add a command to
+an lftp script, a shell, or an option. The command runs in `streamdir`
+with no shell. If it exits non-zero, its last lines of output go in the
+error. A render checks that every command target names a command this
+host has, with its parameters, before it encodes anything. `--prune`
+doesn't apply to commands.
 
 ## Cluster (in progress)
 

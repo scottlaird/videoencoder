@@ -286,6 +286,12 @@ func runOne(ctx context.Context, o options, d deps, it item) (err error) {
 	case "tune":
 		return tunePipeline(ctx, r, o.pipeline, it.adHoc, d)
 	}
+	if o.publish && o.only == "" {
+		// Before encoding anything, check that publishing can work.
+		if err := r.CheckDelivery(); err != nil {
+			return err
+		}
+	}
 	if p, staged, err := usesPipeline(r, o.pipeline); err != nil {
 		return err
 	} else if staged {

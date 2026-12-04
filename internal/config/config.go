@@ -66,8 +66,10 @@ type Config struct {
 type layer struct {
 	Config `yaml:",inline"`
 	Videos map[string]any `yaml:"videos"`
-	// Paths is read only from the global config, by LoadPaths.
-	Paths Paths `yaml:"paths"`
+	// Paths is read only from the global config, by LoadPaths, and
+	// Commands by LoadCommands.
+	Paths    Paths    `yaml:"paths"`
+	Commands Commands `yaml:"commands"`
 }
 
 // Tune says how "videoencoder tune" picks rendition qualities.
@@ -133,10 +135,16 @@ type Publish struct {
 	Targets map[string]*PublishTarget `yaml:"targets"`
 }
 
-// PublishTarget is a local directory or an S3 bucket; exactly one is set.
+// PublishTarget is where a render's stream or files go; exactly one
+// of its fields is set. Dir copies them to a directory, Link hard-links
+// them to one (copying where it can't, as across filesystems), S3
+// uploads them to a bucket, and Command runs one of the host's
+// delivery commands.
 type PublishTarget struct {
-	Dir string    `yaml:"dir"`
-	S3  *S3Target `yaml:"s3"`
+	Dir     string         `yaml:"dir"`
+	Link    string         `yaml:"link"`
+	S3      *S3Target      `yaml:"s3"`
+	Command *CommandTarget `yaml:"command"`
 	// PerVideo is set when the dir or prefix contains {name}, so the
 	// location holds only this video and pruning it is safe.
 	PerVideo bool `yaml:"-"`
@@ -539,8 +547,11 @@ func (c *Config) Validate() error {
 		}
 	}
 	for name, t := range c.Publish.Targets {
-		if t == nil || (t.Dir == "") == (t.S3 == nil) {
-			return fmt.Errorf("publish target %q: set exactly one of dir and s3", name)
+		if t == nil || boolCount(t.Dir != "", t.Link != "", t.S3 != nil, t.Command != nil) != 1 {
+			return fmt.Errorf("publish target %q: set exactly one of dir, link, s3 and command", name)
+		}
+		if t.Command != nil && t.Command.Name == "" {
+			return fmt.Errorf("publish target %q: command.name is required", name)
 		}
 		if t.S3 != nil && t.S3.Bucket == "" {
 			return fmt.Errorf("publish target %q: s3.bucket is required", name)
@@ -642,4 +653,15 @@ func ParseBitrate(s string) (uint64, error) {
 		return 0, fmt.Errorf("bad bitrate %q", s)
 	}
 	return uint64(f*mult + 0.5), nil
+}
+
+// boolCount is how many of bs are true.
+func boolCount(bs ...bool) int {
+	n := 0
+	for _, b := range bs {
+		if b {
+			n++
+		}
+	}
+	return n
 }

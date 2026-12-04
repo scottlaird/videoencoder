@@ -42,3 +42,19 @@ func TestLinkOrCopy(t *testing.T) {
 		t.Error("left a .partial behind")
 	}
 }
+
+// A linking Dir target holds links to the published files.
+func TestDirLink(t *testing.T) {
+	src, dst := t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(src, "v.HD.mov"), []byte("video"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Sync(t.Context(), src, []string{"v.HD.mov"}, Dir{Root: dst, Link: true}, false); err != nil {
+		t.Fatal(err)
+	}
+	a, _ := os.Stat(filepath.Join(src, "v.HD.mov"))
+	b, err := os.Stat(filepath.Join(dst, "v.HD.mov"))
+	if err != nil || !os.SameFile(a, b) {
+		t.Errorf("the published file isn't a link: %v", err)
+	}
+}

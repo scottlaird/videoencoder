@@ -270,7 +270,7 @@ func TestLoadErrors(t *testing.T) {
 		{
 			name:    "target with both dir and s3",
 			files:   map[string]string{"v" + SidecarSuffix: "sources: {a: a.mov}\npublish: {targets: {x: {dir: /d, s3: {bucket: b}}}}"},
-			wantErr: "exactly one of dir and s3",
+			wantErr: "exactly one of dir, link, s3 and command",
 		},
 		{
 			name:    "quality_from an unknown rendition",
