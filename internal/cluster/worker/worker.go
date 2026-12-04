@@ -14,7 +14,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -37,6 +36,10 @@ type Worker struct {
 	Paths config.Paths
 	// Tools maps a task's tool, such as "ffmpeg", to the binary to run.
 	Tools map[string]string
+	// Caps are its encoders, devices and budget. A zero budget means
+	// this host's CPUs and most of its memory; no encoders means it
+	// accepts any task.
+	Caps api.Caps
 	// Exec runs a task's command; nil runs it as a subprocess.
 	Exec ExecFunc
 	// HeartbeatEvery is how often to heartbeat a running task; default
@@ -55,6 +58,10 @@ type Worker struct {
 	mu      sync.Mutex
 	held    map[string]*held // leases running, or reporting their result
 	rehello chan struct{}    // asks the session to say hello again
+	changed chan struct{}    // closed when a lease starts or ends
+
+	capsOnce   sync.Once
+	capsFilled api.Caps // Caps with the budget filled in
 }
 
 // errRehello ends a session so the next starts at once with a hello:
@@ -79,6 +86,7 @@ func (w *Worker) Run(ctx context.Context) error {
 	w.mu.Lock()
 	w.held = map[string]*held{}
 	w.rehello = make(chan struct{}, 1)
+	w.changed = make(chan struct{})
 	w.mu.Unlock()
 	go w.renewLoop(ctx)
 	defer w.waitHeld()
@@ -114,11 +122,11 @@ func (w *Worker) Run(ctx context.Context) error {
 }
 
 // session says hello, listing the leases still running so a restarted
-// master can adopt them, and then asks for work whenever nothing is
-// running, until something fails.
+// master can adopt them, and then asks for work whenever it has room,
+// until something fails.
 func (w *Worker) session(ctx context.Context) error {
 	var reply api.HelloReply
-	hello := api.Hello{Version: w.Version, Facts: w.Facts, Leases: w.heldLeases(), Cost: w.Cost, Roots: slices.Sorted(maps.Keys(w.Paths))}
+	hello := api.Hello{Version: w.Version, Facts: w.Facts, Leases: w.heldLeases(), Cost: w.Cost, Roots: slices.Sorted(maps.Keys(w.Paths)), Caps: w.caps()}
 	if _, err := w.Client.Do(ctx, http.MethodPost, api.PathHello, hello, &reply); err != nil {
 		return err
 	}
@@ -139,9 +147,11 @@ func (w *Worker) session(ctx context.Context) error {
 	default:
 	}
 	for {
-		if h := w.running(); h != nil {
+		free, idle := w.free()
+		if !idle && free.Threads < 1 {
+			// Full: wait for a task to end.
 			select {
-			case <-h.done:
+			case <-w.changedChan():
 			case <-w.rehello:
 				return errRehello
 			case <-ctx.Done():
@@ -149,17 +159,35 @@ func (w *Worker) session(ctx context.Context) error {
 			}
 			continue
 		}
-		req := api.LeaseRequest{Free: map[string]float64{"threads": float64(runtime.NumCPU())}}
+		// Ask for work. The request stays open even if a task ends
+		// meanwhile: the master hears of that and counts what it frees.
+		// Cancelling instead could lose a lease the master had just
+		// sent. Only a hello cuts it short.
+		pollCtx, cancelPoll := context.WithCancel(ctx)
+		rehello := false
+		watchDone := make(chan struct{})
+		go func() {
+			defer close(watchDone)
+			select {
+			case <-w.rehello:
+				rehello = true
+				cancelPoll()
+			case <-pollCtx.Done():
+			}
+		}()
 		var l api.Lease
-		got, err := w.Client.Do(ctx, http.MethodPost, api.PathLease, req, &l)
+		got, err := w.Client.Do(pollCtx, http.MethodPost, api.PathLease, api.LeaseRequest{Free: free, Idle: idle}, &l)
+		cancelPoll()
+		<-watchDone
 		var e *api.Error
-		if errors.As(err, &e) && e.Status == http.StatusConflict {
+		switch {
+		case ctx.Err() != nil:
+			return ctx.Err()
+		case rehello, errors.As(err, &e) && e.Status == http.StatusConflict:
 			return errRehello
-		}
-		if err != nil {
+		case err != nil:
 			return err
-		}
-		if got {
+		case got:
 			w.start(ctx, l)
 		}
 	}

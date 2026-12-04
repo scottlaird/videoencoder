@@ -65,6 +65,8 @@ type Hello struct {
 	// Roots are the logical roots the worker maps: the trees it can
 	// reach, and so gets tasks for.
 	Roots []string `json:"roots"`
+	// Caps are the encoders, devices and budget it has.
+	Caps Caps `json:"caps"`
 }
 
 // HeldLease is a lease a worker holds, as it tells the master in
@@ -88,9 +90,12 @@ type HelloReply struct {
 
 // LeaseRequest asks for work.
 type LeaseRequest struct {
-	// Free is what the worker can take on now, by resource name, such
-	// as {"threads": 32, "memory_gb": 48}.
-	Free map[string]float64 `json:"free"`
+	// Free is what the worker has spare now.
+	Free Resources `json:"free"`
+	// Idle is set when it's running nothing, so it may take a task
+	// bigger than its whole budget rather than leave it waiting
+	// forever.
+	Idle bool `json:"idle"`
 }
 
 // RenewRequest asks for a new certificate for the caller's key.
@@ -116,10 +121,12 @@ type Worker struct {
 	Since time.Time `json:"since"`
 	State string    `json:"state"` // "ready", "paused" or "draining"
 	Roots []string  `json:"roots"`
-	// Task is what it's running, if anything, and how far it has got.
-	Task     *Running `json:"task,omitempty"`
-	Finished int      `json:"finished"` // tasks completed since it said hello
-	Failed   int      `json:"failed"`
+	Caps  Caps      `json:"caps"`
+	// Tasks are what it's running, and how far each has got.
+	Tasks    []Running `json:"tasks"`
+	InUse    Resources `json:"in_use"`
+	Finished int       `json:"finished"` // tasks completed since it said hello
+	Failed   int       `json:"failed"`
 }
 
 // Running is a leased task, as clients and the status page see it.

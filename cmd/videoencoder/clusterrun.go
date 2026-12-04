@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"runtime/debug"
 	"slices"
+	"strings"
 	"sync"
 	"text/tabwriter"
 	"time"
@@ -197,6 +198,24 @@ func runWorker(ctx context.Context, args []string, stdout, stderr io.Writer) err
 	if err != nil {
 		return err
 	}
+	// worker.yaml is optional for --check, which reports what this host
+	// would offer before it's enrolled.
+	var wc conf.Worker
+	wcPath := filepath.Join(*confDir, conf.WorkerFile)
+	if err := conf.Load(wcPath, &wc); err != nil && (!*check || !errors.Is(err, os.ErrNotExist)) {
+		return fmt.Errorf("%w (enroll this host first: videoencoder cluster enroll, on the master)", err)
+	}
+	ffmpegBin := wc.FFmpeg
+	if ffmpegBin == "" {
+		ffmpegBin = "ffmpeg"
+	}
+	slog.Info("Finding this host's encoders: a test encode of each hardware encoder", "ffmpeg", ffmpegBin)
+	encoders, devices, err := worker.Detect(ctx, ffmpegBin, wc.Devices, nil)
+	if err != nil {
+		return fmt.Errorf("listing %s's encoders: %w", ffmpegBin, err)
+	}
+	probe := &worker.Worker{Caps: api.Caps{Encoders: encoders, Devices: devices, Budget: api.Resources{Threads: wc.Threads, MemoryGB: wc.MemoryGB}}}
+	caps := probe.FilledCaps()
 	if *check {
 		w := tabwriter.NewWriter(stdout, 0, 4, 2, ' ', 0)
 		for _, k := range []string{"hostname", "os", "arch", "cpus", "memory_gb", "ffmpeg"} {
@@ -205,25 +224,33 @@ func runWorker(ctx context.Context, args []string, stdout, stderr io.Writer) err
 		for _, root := range slices.Sorted(maps.Keys(paths)) {
 			fmt.Fprintf(w, "root %s\t%s\n", root, paths[root])
 		}
+		var hw []string
+		for _, e := range encoders {
+			if api.DeviceKind(e) != "" {
+				hw = append(hw, e)
+			}
+		}
+		fmt.Fprintf(w, "encoders\t%d, of which hardware: %s\n", len(encoders), orNone(hw))
+		for _, d := range devices {
+			path := d.Path
+			if path == "" {
+				path = "(default)"
+			}
+			fmt.Fprintf(w, "device %s\t%s %s, %d sessions\n", d.Kind, path, d.Model, d.Sessions)
+		}
+		fmt.Fprintf(w, "budget\t%g threads, %.1f GB\n", caps.Budget.Threads, caps.Budget.MemoryGB)
 		return w.Flush()
-	}
-	var wc conf.Worker
-	if err := conf.Load(filepath.Join(*confDir, conf.WorkerFile), &wc); err != nil {
-		return fmt.Errorf("%w (enroll this host first: videoencoder cluster enroll, on the master)", err)
 	}
 	client, own, err := memberClient(*dir, *confDir, conf.WorkerFile)
 	if err != nil {
 		return err
 	}
-	ffmpegBin := wc.FFmpeg
-	if ffmpegBin == "" {
-		ffmpegBin = "ffmpeg"
-	}
 	if len(paths) == 0 {
 		slog.Warn("This host's global config maps no logical roots (paths:), so it can't take any tasks")
 	}
 	w := &worker.Worker{Client: client, Own: own, Version: version(), Facts: facts, Cost: wc.Cost,
-		Paths: paths, Tools: map[string]string{"ffmpeg": ffmpegBin}}
+		Paths: paths, Tools: map[string]string{"ffmpeg": ffmpegBin}, Caps: caps}
+	slog.Info("Encoders found", "count", len(encoders), "devices", len(devices), "threads", caps.Budget.Threads, "memory_gb", caps.Budget.MemoryGB)
 	err = w.Run(ctx)
 	if errors.Is(err, context.Canceled) {
 		return nil
@@ -253,13 +280,19 @@ func runWorkers(ctx context.Context, args []string, stdout, stderr io.Writer) er
 		return nil
 	}
 	w := tabwriter.NewWriter(stdout, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(w, "WORKER\tSTATE\tCOST\tLAST SEEN\tHOST")
+	fmt.Fprintln(w, "WORKER\tSTATE\tTASKS\tIN USE\tHARDWARE\tCOST\tLAST SEEN\tHOST")
 	for _, wk := range ws {
 		state := wk.State
 		if !wk.Connected {
 			state = "disconnected"
 		}
-		fmt.Fprintf(w, "%s\t%s\t%g\t%s ago\t%s\n", wk.Name, state, wk.Cost, time.Since(wk.LastSeen).Round(time.Second), describeFacts(wk.Facts))
+		var hw []string
+		for _, d := range wk.Caps.Devices {
+			hw = append(hw, fmt.Sprintf("%s×%d", d.Kind, d.Sessions))
+		}
+		use := fmt.Sprintf("%.0f/%.0f threads", wk.InUse.Threads, wk.Caps.Budget.Threads)
+		fmt.Fprintf(w, "%s\t%s\t%d\t%s\t%s\t%g\t%s ago\t%s\n", wk.Name, state, len(wk.Tasks), use, orNone(hw), wk.Cost,
+			time.Since(wk.LastSeen).Round(time.Second), describeFacts(wk.Facts))
 	}
 	return w.Flush()
 }
@@ -296,4 +329,11 @@ func (g *group) Wait() error {
 	g.wg.Wait()
 	g.cancel()
 	return g.err
+}
+
+func orNone(s []string) string {
+	if len(s) == 0 {
+		return "none"
+	}
+	return strings.Join(s, ", ")
 }

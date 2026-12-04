@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"strings"
 	"sync"
 	"time"
 
@@ -60,8 +61,15 @@ type prepared struct {
 // prepare maps l's task to this host: its tool to a binary and its
 // paths to mount points. It checks the inputs and makes the
 // directories the task needs.
-func (w *Worker) prepare(l api.Lease) (*prepared, *api.Fail) {
+func (w *Worker) prepare(l api.Lease, devices map[string]int) (*prepared, *api.Fail) {
 	t := l.Task
+	device := ""
+	for kind, i := range devices {
+		device = w.caps().Devices[i].Path
+		if device == "" {
+			device = "default " + kind
+		}
+	}
 	bin, ok := w.Tools[t.Tool]
 	if !ok {
 		return nil, &api.Fail{Class: api.FailTask, Message: fmt.Sprintf("this worker doesn't run %q", t.Tool)}
@@ -78,6 +86,12 @@ func (w *Worker) prepare(l api.Lease) (*prepared, *api.Fail) {
 		a, f := resolve(a)
 		if f != nil {
 			return nil, f
+		}
+		if strings.Contains(a, api.DevicePlaceholder) {
+			if device == "" || strings.HasPrefix(device, "default ") {
+				return nil, &api.Fail{Class: api.FailTask, Message: fmt.Sprintf("the task's arguments name %s, but this worker has no device path for it; set devices: in worker.yaml", api.DevicePlaceholder)}
+			}
+			a = strings.ReplaceAll(a, api.DevicePlaceholder, device)
 		}
 		p.argv = append(p.argv, a)
 	}
@@ -116,6 +130,7 @@ func (w *Worker) prepare(l api.Lease) (*prepared, *api.Fail) {
 // held is a lease this worker is running, or reporting the result of.
 type held struct {
 	lease   api.Lease
+	devices map[string]int // the device it was given, by kind: an index into Caps.Devices
 	started time.Time
 	cancel  context.CancelFunc
 	done    chan struct{} // closed once it has stopped and reported
@@ -147,13 +162,16 @@ func (w *Worker) start(ctx context.Context, l api.Lease) {
 	runCtx, cancel := context.WithCancel(ctx)
 	h := &held{lease: l, started: time.Now(), cancel: cancel, done: make(chan struct{})}
 	w.mu.Lock()
+	h.devices = w.pickDevicesLocked(l)
 	w.held[l.ID] = h
+	w.changedLocked()
 	w.mu.Unlock()
 	go func() {
 		defer func() {
 			cancel()
 			w.mu.Lock()
 			delete(w.held, l.ID)
+			w.changedLocked()
 			w.mu.Unlock()
 			close(h.done)
 		}()
@@ -167,7 +185,7 @@ func (w *Worker) start(ctx context.Context, l api.Lease) {
 func (w *Worker) runLease(ctx, runCtx context.Context, h *held) {
 	l := h.lease
 	log := slog.With("lease", l.ID, "task", l.Label)
-	p, fail := w.prepare(l)
+	p, fail := w.prepare(l, h.devices)
 	if fail != nil {
 		log.Warn("Can't run the task", "class", fail.Class, "err", fail.Message)
 		w.report(ctx, l.ID, "fail", fail)

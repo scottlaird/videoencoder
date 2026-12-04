@@ -37,7 +37,7 @@
   <div class="empty" id="nogoals" hidden>No goals.</div>
   <h2>Workers</h2>
   <div class="scroll"><table>
-    <thead><tr><th>Worker</th><th>State</th><th>Platform</th><th>CPUs</th><th>Memory</th><th>ffmpeg</th><th>Roots</th><th>Cost</th><th>Done</th><th>Failed</th><th>Last seen</th></tr></thead>
+    <thead><tr><th>Worker</th><th>State</th><th>Platform</th><th>CPUs</th><th>Memory</th><th>ffmpeg</th><th>Hardware</th><th>In use</th><th>Roots</th><th>Cost</th><th>Done</th><th>Failed</th><th>Last seen</th></tr></thead>
     <tbody id="workers"></tbody>
   </table></div>
   <div class="empty" id="none" hidden>No workers have connected since the master started.</div>
@@ -86,6 +86,13 @@ function renderTasks(st) {
     body.append(tr);
   }
 }
+function inUse(w) {
+  const b = (w.caps || {}).budget || {};
+  const u = w.in_use || {};
+  if (!b.threads) return "";
+  return Math.round(u.threads || 0) + "/" + Math.round(b.threads) + " threads, " +
+    (u.memory_gb || 0).toFixed(1) + "/" + Math.round(b.memory_gb) + " GB";
+}
 function renderGoals(st) {
   const body = $("goals");
   body.replaceChildren();
@@ -119,11 +126,13 @@ function render(st) {
     dot.className = "dot " + (w.connected ? "on" : "off");
     name.append(dot, w.name);
     tr.append(name,
-      cell(!w.connected ? "disconnected" : w.task ? "running" : w.state),
+      cell(!w.connected ? "disconnected" : (w.tasks || []).length ? "running " + w.tasks.length : w.state),
       cell((f.os || "?") + "/" + (f.arch || "?")),
       cell(f.cpus || "", "num"),
       cell(f.memory_gb ? f.memory_gb + " GB" : "", "num"),
       cell(f.ffmpeg || "none"),
+      cell(((w.caps || {}).devices || []).map((d) => d.kind + (d.model ? " " + d.model : "") + " ×" + d.sessions).join(", ") || "none"),
+      cell(inUse(w), "num"),
       cell((w.roots || []).join(", ") || "none"),
       cell(String(w.cost), "num"),
       cell(String(w.finished || 0), "num"),

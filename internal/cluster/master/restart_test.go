@@ -179,12 +179,14 @@ func TestWorkerRestartRequeues(t *testing.T) {
 	media := c.media()
 	var ran atomic.Int32
 	release := make(chan struct{})
-	c.startWorker("render1", heldFFmpeg(&ran, release), 20*time.Millisecond)
+	kill := c.startWorker("render1", heldFFmpeg(&ran, release), 20*time.Millisecond)
 	argv, _ := command(t, media, "m")
 	_, done := c.startRun(argv)
 	waitFor(t, "the task to start", func() bool { return ran.Load() == 1 })
 
-	// The same worker, restarted: a new process with nothing running.
+	// The same worker, restarted: the old process dies, and a new one
+	// starts with nothing running.
+	kill()
 	c.m.mu.Lock()
 	var lease string
 	for id, ls := range c.m.leases {
