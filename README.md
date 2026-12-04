@@ -697,9 +697,46 @@ A stage has:
 - `preference`, which stage's encode the stream keeps when two build
   the same rendition; by default its position, so later stages win.
 
+A render runs the stages in order. Each encodes its renditions under
+its profile, then the stream is packaged from every encode so far and,
+unless the stage says `publish: false`, published. So the fast stage's
+stream is up within minutes, and the full stage's replaces it later.
+Audio, posters and seek thumbnails are shared, and built once.
+
+Every rendition fills a slot: its source (and so its dynamic range),
+its encoder and its height. When two stages build the same slot, the
+stream keeps one encode, the one from the stage with the higher
+preference, or the smaller file on a tie. A rendition marked
+`keep: all` is kept beside the others instead, for experiments. Once
+the new stream is packaged, the encodes that lost their slots are
+deleted, and a later run doesn't build them again: a stage skips a
+rendition whose slot already has a preferred encode. Preference only
+compares current encodes, so rebuilding the fast stage never displaces
+a finished full one, and a fast encode that's stale (say its quality
+was retuned) is simply replaced. Two stages with the same settings for
+a rendition share one file.
+
+Slots in `plan`, `--rebuild` and `--only` start with the stage's name:
+`fast:main/av1-1080`. A glob without a `:` matches every stage's, so
+`--rebuild av1-*` rebuilds the AV1 renditions of all of them, and
+`--rebuild 'full:*'` only the full stage's. `plan` lists each stage's
+renditions and what it would do with each.
+
+On a cluster the stages overlap rather than wait for one another: each
+stage's tasks queue at a lower priority than the one before, so the
+full stage uses workers the fast one leaves idle without holding it
+up. `after: fast` on a stage makes it wait for the fast stage instead.
+Packaging and publishing still happen one stage at a time.
+
+`--pipeline` picks the pipeline for `render`, `plan`, `encode` on a
+cluster, and `tune`; the default is the one named `default`. A config
+without one has an implied single stage of every rendition with the
+video's own settings, and its slots have no stage name, as before.
+
 `videoencoder tune` tunes each stage that says `tune: true`, under its
 profile, and writes a profile's qualities to the sidecar under
-`profiles.<name>.renditions`, so each stage keeps its own:
+`profiles.<name>.renditions`, so each stage keeps its own. Renders
+don't tune yet; run `tune` first:
 
 ```yaml
 profiles:
@@ -710,9 +747,7 @@ profiles:
         quality: 23 # tuned 2026-12-04: VMAF 95.1 (target 95)
 ```
 
-`--pipeline` picks a pipeline; the default is the one named `default`.
-A config without one has an implied single stage of every rendition
-with the video's own settings, and `tune` works as before.
+A config without pipelines tunes as before.
 
 ## Publishing
 

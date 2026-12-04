@@ -33,16 +33,20 @@ the stream to the config's publish.to targets. "encode" is the same.
 On a cluster client (a host with client.yaml), it submits the work to the
 master as a goal and watches it; Ctrl-C detaches, and the goal keeps
 running. Paths must be under a logical root in paths:. --local renders
-here instead.`,
-		flags: []string{"config", "rebuild", "only", "outdir", "streamdir", "thumbnails", "publish", "to", "prune", "tui", "local"},
+here instead.
+
+With pipelines in the config, it runs the pipeline's stages (see
+"Profiles and pipelines" in the README); --pipeline picks one, and the
+default is the one named "default".`,
+		flags: []string{"config", "pipeline", "rebuild", "only", "outdir", "streamdir", "thumbnails", "publish", "to", "prune", "tui", "local"},
 	},
 	{
 		name:    "plan",
 		summary: "show each video's merged config and what would be rebuilt; encode nothing",
 		about: `Prints each video's merged config, with a comment on each value saying
 which file it came from, then lists every output and whether it would be
-rebuilt and why. Encodes nothing.`,
-		flags: []string{"config", "rebuild", "only", "outdir", "streamdir", "thumbnails", "local"},
+rebuilt and why, stage by stage for a pipeline. Encodes nothing.`,
+		flags: []string{"config", "pipeline", "rebuild", "only", "outdir", "streamdir", "thumbnails", "local"},
 	},
 	{
 		name:    "tune",

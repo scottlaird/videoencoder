@@ -26,7 +26,7 @@ func pathsConfig(t *testing.T) (global, media string) {
 
 func TestGoalRequest(t *testing.T) {
 	global, media := pathsConfig(t)
-	o := options{mode: "render", publish: true, rebuild: "av1-*", globalPath: global,
+	o := options{mode: "render", publish: true, rebuild: "av1-*", pipeline: "web", globalPath: global,
 		overrides: map[string]any{"publish": map[string]any{"to": []string{"s3"}}, "tune": map[string]any{"jobs": 2}},
 		paths:     []string{filepath.Join(media, "2026", "foo.mov"), "media:2026/bar"}}
 	req, err := goalRequest(o)
@@ -41,7 +41,7 @@ func TestGoalRequest(t *testing.T) {
 	}
 	// Round trip: the master's options match the local ones.
 	back := goalOptions(req, global)
-	if back.rebuild != o.rebuild || !back.publish || back.paths[1] != "media:2026/bar" {
+	if back.rebuild != o.rebuild || back.pipeline != "web" || !back.publish || back.paths[1] != "media:2026/bar" {
 		t.Errorf("goalOptions() = %+v", back)
 	}
 
@@ -76,6 +76,9 @@ func TestGoalCheck(t *testing.T) {
 	os.WriteFile(filepath.Join(media, "2026", "foo.mov"), []byte("x"), 0o644)
 	if err := check(api.GoalRequest{Targets: []string{"media:2026/foo.mov"}}); err != nil {
 		t.Errorf("a media file = %v", err)
+	}
+	if err := check(api.GoalRequest{Targets: []string{"media:2026/foo.mov"}, Pipeline: "web"}); err == nil || !strings.Contains(err.Error(), `no pipeline "web"`) {
+		t.Errorf("an unknown pipeline = %v", err)
 	}
 }
 

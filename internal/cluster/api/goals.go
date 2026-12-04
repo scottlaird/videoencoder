@@ -25,8 +25,10 @@ type GoalRequest struct {
 	// Targets are logical paths: directories of videos, sidecars, or
 	// media files making one ad hoc video.
 	Targets []string `json:"targets" yaml:"targets"`
-	Rebuild string   `json:"rebuild,omitempty" yaml:"rebuild,omitempty"`
-	Only    string   `json:"only,omitempty" yaml:"only,omitempty"`
+	// Pipeline names the config's pipeline to run; "" is the default.
+	Pipeline string `json:"pipeline,omitempty" yaml:"pipeline,omitempty"`
+	Rebuild  string `json:"rebuild,omitempty" yaml:"rebuild,omitempty"`
+	Only     string `json:"only,omitempty" yaml:"only,omitempty"`
 	// NoPublish skips publishing after rendering.
 	NoPublish bool `json:"no_publish,omitempty" yaml:"no_publish,omitempty"`
 	Prune     bool `json:"prune,omitempty" yaml:"prune,omitempty"`

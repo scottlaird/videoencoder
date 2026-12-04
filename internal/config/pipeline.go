@@ -41,8 +41,8 @@ type Stage struct {
 	// Renditions are globs over rendition names, such as "*-1080";
 	// unset means every rendition.
 	Renditions []string `yaml:"renditions"`
-	// Tune tunes the stage's renditions, under its profile, before they
-	// are encoded.
+	// Tune marks the stage for "videoencoder tune", which tunes its
+	// renditions under its profile.
 	Tune bool `yaml:"tune"`
 	// Publish publishes the stream once the stage is done; unset means
 	// true.

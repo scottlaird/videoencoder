@@ -35,6 +35,7 @@ func goalOptions(req api.GoalRequest, globalPath string) options {
 		prune:      req.Prune,
 		rebuild:    req.Rebuild,
 		only:       req.Only,
+		pipeline:   req.Pipeline,
 		globalPath: globalPath,
 		overrides:  maps.Clone(req.Overrides),
 		paths:      req.Targets,
@@ -88,8 +89,18 @@ func goalCheck(globalPath string) func(api.GoalRequest) error {
 			return fmt.Errorf("no videos in %s", strings.Join(req.Targets, ", "))
 		}
 		for _, it := range its {
-			if _, err := it.loader.Load(it.video); err != nil {
+			r, err := it.loader.Load(it.video)
+			if err != nil {
 				return fmt.Errorf("%s: %w", it.video.Name, err)
+			}
+			p, _, err := usesPipeline(r, req.Pipeline)
+			if err != nil {
+				return fmt.Errorf("%s: %w", it.video.Name, err)
+			}
+			for _, s := range p.Stages {
+				if _, err := r.WithProfile(s.Profile); err != nil {
+					return fmt.Errorf("%s: stage %s: %w", it.video.Name, s.Name, err)
+				}
 			}
 		}
 		return nil
@@ -136,7 +147,7 @@ func goalRequest(o options) (api.GoalRequest, error) {
 	if err != nil {
 		return api.GoalRequest{}, err
 	}
-	req := api.GoalRequest{Rebuild: o.rebuild, Only: o.only, NoPublish: !o.publish, Prune: o.prune, Overrides: map[string]any{}}
+	req := api.GoalRequest{Pipeline: o.pipeline, Rebuild: o.rebuild, Only: o.only, NoPublish: !o.publish, Prune: o.prune, Overrides: map[string]any{}}
 	for _, p := range o.paths {
 		if _, _, ok := config.Split(p); ok {
 			req.Targets = append(req.Targets, p)

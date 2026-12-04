@@ -28,6 +28,9 @@ type task struct {
 	spec     api.Task // with api.Attempt placeholders
 	roots    []string
 	progress func(api.Heartbeat)
+	// priority orders the queue: higher first, and first in, first out
+	// within a priority.
+	priority int
 
 	lease    *leaseState // the current lease; nil while queued
 	failures int
@@ -83,15 +86,21 @@ func (e *TaskError) Error() string {
 // waits for it to finish. It returns the winning attempt's name, which
 // replaces api.Attempt in the task's paths. progress, if set, gets
 // each heartbeat. When ctx ends, a running attempt is told to stop.
+// It's queued behind every task of its priority or higher; see
+// WithPriority.
 func (m *Master) RunTask(ctx context.Context, label string, spec api.Task, progress func(api.Heartbeat)) (string, error) {
-	t := &task{key: spec.Key(), label: label, spec: spec, roots: spec.Roots(), progress: progress, exclude: map[string]bool{}, done: make(chan taskResult, 1)}
+	t := &task{key: spec.Key(), label: label, spec: spec, roots: spec.Roots(), progress: progress, priority: priorityOf(ctx), exclude: map[string]bool{}, done: make(chan taskResult, 1)}
 	m.mu.Lock()
 	if attempt, ok := m.claimOrphanLocked(t); ok {
 		m.mu.Unlock()
 		return attempt, nil
 	}
 	if t.lease == nil {
-		m.queue = append(m.queue, t)
+		i := len(m.queue)
+		for i > 0 && m.queue[i-1].priority < t.priority {
+			i--
+		}
+		m.queue = slices.Insert(m.queue, i, t)
 		m.kickLocked()
 	}
 	m.mu.Unlock()
@@ -105,6 +114,21 @@ func (m *Master) RunTask(ctx context.Context, label string, spec api.Task, progr
 		m.mu.Unlock()
 		return "", ctx.Err()
 	}
+}
+
+type priorityKey struct{}
+
+// WithPriority returns ctx carrying priority p for the tasks run with
+// it: higher runs first. Tasks default to 0; a pipeline's later stages
+// run at lower priorities, so they use workers its earlier stages
+// leave idle without holding them up.
+func WithPriority(ctx context.Context, p int) context.Context {
+	return context.WithValue(ctx, priorityKey{}, p)
+}
+
+func priorityOf(ctx context.Context) int {
+	p, _ := ctx.Value(priorityKey{}).(int)
+	return p
 }
 
 // kickLocked wakes every waiting lease request.
@@ -257,10 +281,14 @@ func newLeaseID() string {
 	return hex.EncodeToString(b)
 }
 
-// requeueLocked puts t back at the front of the queue.
+// requeueLocked puts t back at the front of its priority's tasks.
 func (m *Master) requeueLocked(t *task) {
 	t.lease = nil
-	m.queue = slices.Insert(m.queue, 0, t)
+	i := slices.IndexFunc(m.queue, func(q *task) bool { return q.priority <= t.priority })
+	if i < 0 {
+		i = len(m.queue)
+	}
+	m.queue = slices.Insert(m.queue, i, t)
 	m.kickLocked()
 }
 

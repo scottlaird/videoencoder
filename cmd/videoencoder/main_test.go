@@ -97,7 +97,8 @@ func TestParseArgs(t *testing.T) {
 		{args: []string{"plan", "--only", "av1-*"}, mode: "plan", paths: []string{"."}, overrides: map[string]any{}},
 		{args: []string{"tune", "--only", "av1-*"}, wantErr: true},
 		{args: []string{"tune", "--pipeline", "web"}, mode: "tune", paths: []string{"."}, overrides: map[string]any{}},
-		{args: []string{"--pipeline", "web"}, wantErr: true}, // not yet for render
+		{args: []string{"--pipeline", "web"}, mode: "render", paths: []string{"."}, overrides: map[string]any{}},
+		{args: []string{"publish", "--pipeline", "web"}, wantErr: true},
 	}
 	for _, tt := range tests {
 		got, err := parseArgs(tt.args, io.Discard)
@@ -121,14 +122,17 @@ func TestParseArgs(t *testing.T) {
 }
 
 // countingRunner passes commands through to a real runner and counts
-// them by program name.
+// them by program name. Read calls only once the run is over.
 type countingRunner struct {
 	next  ffmpeg.Runner
+	mu    sync.Mutex
 	calls map[string]int
 }
 
 func (c *countingRunner) Run(ctx context.Context, argv []string) error {
+	c.mu.Lock()
 	c.calls[argv[0]]++
+	c.mu.Unlock()
 	return c.next.Run(ctx, argv)
 }
 

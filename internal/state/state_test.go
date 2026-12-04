@@ -106,3 +106,42 @@ func TestSetStream(t *testing.T) {
 		t.Errorf("Stream = %v, want [a.mp4 c.mp4]", got)
 	}
 }
+
+// A slot that's pruned or replaced doesn't take its file with it while
+// another slot holds the same file.
+func TestSharedOutputKept(t *testing.T) {
+	dir := t.TempDir()
+	m, err := Load(dir, "v")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []string{"shared.mp4", "new.mp4"} {
+		if err := os.WriteFile(filepath.Join(dir, f), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m.Record("a:main/x", Entry{Key: "k", Output: "shared.mp4"})
+	m.Record("b:main/x", Entry{Key: "k", Output: "shared.mp4"})
+	if err := m.Prune([]string{"b:main/x"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "shared.mp4")); err != nil {
+		t.Error("pruning a's slot deleted the file b's holds")
+	}
+	if !m.Holds("b:main/x", "shared.mp4") || m.Holds("a:main/x", "shared.mp4") {
+		t.Error("Holds is wrong after the prune")
+	}
+	m.Record("c:main/x", Entry{Key: "k", Output: "shared.mp4"})
+	if err := m.Record("b:main/x", Entry{Key: "n", Output: "new.mp4"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "shared.mp4")); err != nil {
+		t.Error("replacing b's encode deleted the file c's slot holds")
+	}
+	if err := m.Prune([]string{"b:main/x"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "shared.mp4")); err == nil {
+		t.Error("the file outlived every slot that held it")
+	}
+}

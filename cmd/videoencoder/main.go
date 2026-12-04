@@ -23,6 +23,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"flag"
@@ -259,7 +260,7 @@ func runOne(ctx context.Context, o options, d deps, it item) (err error) {
 		return err
 	}
 	if o.mode == "plan" {
-		return printPlan(ctx, r, d, o.only)
+		return printPlan(ctx, r, d, o)
 	}
 	// Everything else writes the video's outputs or sidecar, so only
 	// one process, here or on another host, may do it at a time.
@@ -274,9 +275,14 @@ func runOne(ctx context.Context, o options, d deps, it item) (err error) {
 	}()
 	switch o.mode {
 	case "publish":
-		return publishTask(ctx, r, o.prune)
+		return publishTask(ctx, r, o.prune, "publish")
 	case "tune":
 		return tunePipeline(ctx, r, o.pipeline, it.adHoc, d)
+	}
+	if p, staged, err := usesPipeline(r, o.pipeline); err != nil {
+		return err
+	} else if staged {
+		return renderPipeline(ctx, r, d, p, o)
 	}
 	// With --only the stream isn't updated, so there's nothing new to
 	// publish.
@@ -285,19 +291,19 @@ func runOne(ctx context.Context, o options, d deps, it item) (err error) {
 		return err
 	}
 	if publishing {
-		return publishTask(ctx, r, o.prune)
+		return publishTask(ctx, r, o.prune, "publish")
 	}
 	return nil
 }
 
-// publishTask publishes r as a reported task.
-func publishTask(ctx context.Context, r *config.Resolved, prune bool) error {
+// publishTask publishes r as a reported task, named task.
+func publishTask(ctx context.Context, r *config.Resolved, prune bool, task string) error {
 	if len(r.Publish.To) == 0 {
 		return nil
 	}
-	progress.StartTask(ctx, r.Name, "publish", strings.Join(r.Publish.To, ", "))
+	progress.StartTask(ctx, r.Name, task, strings.Join(r.Publish.To, ", "))
 	detail, err := publishVideo(ctx, r, prune)
-	progress.FinishTask(ctx, r.Name, "publish", detail, err)
+	progress.FinishTask(ctx, r.Name, task, detail, err)
 	return err
 }
 
@@ -315,6 +321,7 @@ type built struct {
 	thumbSrc  int         // index of the source thumbs is taken from
 	manifest  *state.Manifest
 	desc      map[*ffmpeg.Job]string // for plan output
+	info      map[*ffmpeg.Job]rendition
 }
 
 // all returns every job, in a stable order.
@@ -354,12 +361,46 @@ func prepare(ctx context.Context, r *config.Resolved, d deps) (*built, error) {
 	}
 	first := b.sources[0]
 	b.vd = b.vds[0]
-	var err error
-	ladder, err := plan.FromConfig(&r.Config)
-	if err != nil {
+	if err := b.addRenditions(r, "", nil); err != nil {
 		return nil, err
 	}
-	b.targets = ladder.Filter(b.vd)
+	if b.vd.HasAudio {
+		b.audio = plan.AudioJob(first, r.Outdir)
+	}
+	b.posters, b.gainmaps = posters(r.Poster, b.sources, b.vds, r.Outdir)
+	if err := checkGainMapTools(b.gainmaps); err != nil {
+		return nil, err
+	}
+	for _, p := range b.posters {
+		b.desc[p.Job] = fmt.Sprintf("%s %dx%d from %s", p.Job.Slot, p.Width, p.Height, p.Source)
+	}
+	if r.Thumbnails.Enabled {
+		// Seek thumbnails are SDR, so take them from the SDR source.
+		sdr, _ := toneSources(b.vds)
+		b.thumbSrc = sdr
+		b.thumbs = plan.SeekThumbnailJob(r.Thumbnails, b.vds[sdr], b.sources[sdr], r.Outdir)
+	}
+	var err error
+	b.manifest, err = state.Load(r.Outdir, r.Name)
+	return b, err
+}
+
+// addRenditions sets b's rendition jobs from r's ladder, fitted to b's
+// sources: those whose names match accepts, or all with accepts nil.
+// Each job's slot is "<source label>/<rendition>", after prefix.
+func (b *built) addRenditions(r *config.Resolved, prefix string, accepts func(string) bool) error {
+	ladder, err := plan.FromConfig(&r.Config)
+	if err != nil {
+		return err
+	}
+	b.targets = nil
+	for _, t := range ladder.Filter(b.vd) {
+		if accepts == nil || accepts(t.Name) {
+			b.targets = append(b.targets, t)
+		}
+	}
+	b.perSource = nil
+	b.info = map[*ffmpeg.Job]rendition{}
 	sdr, _ := toneSources(b.vds)
 	hasSDR := b.vds[sdr].Tone() != probe.HDR
 	for i, src := range b.sources {
@@ -377,32 +418,32 @@ func prepare(ctx context.Context, r *config.Resolved, d deps) (*built, error) {
 				tt = t.ForHDR()
 			}
 			j := tt.Job(src, r.Outdir, toneMap)
+			j.Slot = prefix + j.Slot
 			desc := fmt.Sprintf("%s/%s %dx%d", src.Label, t.Name, t.Width, t.Height)
 			if toneMap {
 				desc += " tone-mapped"
 			}
 			b.desc[j] = desc
+			b.info[j] = rendition{
+				source: i,
+				slot:   fmt.Sprintf("%s/%s-%d", src.Label, t.EncoderName, t.Height),
+				keep:   r.Renditions[t.Name] != nil && r.Renditions[t.Name].Keep == config.KeepAll,
+			}
 			js = append(js, j)
 		}
 		b.perSource = append(b.perSource, js)
 	}
-	if b.vd.HasAudio {
-		b.audio = plan.AudioJob(first, r.Outdir)
-	}
-	b.posters, b.gainmaps = posters(r.Poster, b.sources, b.vds, r.Outdir)
-	if err := checkGainMapTools(b.gainmaps); err != nil {
-		return nil, err
-	}
-	for _, p := range b.posters {
-		b.desc[p.Job] = fmt.Sprintf("%s %dx%d from %s", p.Job.Slot, p.Width, p.Height, p.Source)
-	}
-	if r.Thumbnails.Enabled {
-		// Seek thumbnails are SDR, so take them from the SDR source.
-		b.thumbSrc = sdr
-		b.thumbs = plan.SeekThumbnailJob(r.Thumbnails, b.vds[sdr], b.sources[sdr], r.Outdir)
-	}
-	b.manifest, err = state.Load(r.Outdir, r.Name)
-	return b, err
+	return nil
+}
+
+// rendition is what a pipeline render needs to know of a rendition
+// job: its source's index, the stream slot it fills (its source, which
+// carries the dynamic range, its encoder and its height), and whether
+// it's kept beside other encodes of the slot (keep: all).
+type rendition struct {
+	source int
+	slot   string
+	keep   bool
 }
 
 // forced reports whether the --rebuild glob matches j's slot, and j
@@ -422,8 +463,20 @@ func (d deps) forced(rebuild string, j *ffmpeg.Job) bool {
 
 // matches reports whether glob matches slot. A glob without a "/"
 // matches the part after the source label, so "av1-*" covers every
-// source's AV1 renditions and "*" covers everything.
+// source's AV1 renditions and "*" covers everything. A pipeline
+// stage's slots start "<stage>:", which a glob matches only if it has
+// a ":" too: "main/av1-2160" covers every stage's, and "full:*/av1-*"
+// only the full stage's.
 func matches(glob, slot string) bool {
+	if stage, rest, ok := strings.Cut(slot, ":"); ok {
+		if g, grest, staged := strings.Cut(glob, ":"); staged {
+			if ok, _ := path.Match(g, stage); !ok {
+				return false
+			}
+			glob = grest
+		}
+		slot = rest
+	}
 	name := slot
 	if !strings.Contains(glob, "/") {
 		name = path.Base(name)
@@ -730,7 +783,8 @@ func (d deps) splitBatch(ctx context.Context, batch *ffmpeg.Batch, vd probe.Vide
 	return out
 }
 
-func printPlan(ctx context.Context, r *config.Resolved, d deps, only string) error {
+func printPlan(ctx context.Context, r *config.Resolved, d deps, o options) error {
+	only := o.only
 	w := d.stdout
 	if logical, ok := d.paths.Logical(r.Dir); ok {
 		fmt.Fprintf(w, "# %s in %s (%s)\n", r.Name, r.Dir, logical)
@@ -747,12 +801,48 @@ func printPlan(ctx context.Context, r *config.Resolved, d deps, only string) err
 	if err != nil {
 		return err
 	}
-	if only != "" {
+	p, staged, err := usesPipeline(r, o.pipeline)
+	if err != nil {
+		return err
+	}
+	var stages []*stageRun
+	if staged {
+		if stages, err = planStages(r, p, b); err != nil {
+			return err
+		}
+		if only != "" {
+			if err := restrictStages(b, stages, only); err != nil {
+				return err
+			}
+		}
+		decide(d, stages, o.rebuild)
+	} else if only != "" {
 		if err := b.restrict(only); err != nil {
 			return err
 		}
 	}
-	fmt.Fprintln(w, "# outputs:")
+	for _, st := range stages {
+		fmt.Fprintf(w, "# stage %s (profile %s, preference %d", st.stage.Name, cmp.Or(st.stage.Profile, "none"), st.pref)
+		if st.stage.After != "" {
+			fmt.Fprintf(w, ", after %s", st.stage.After)
+		}
+		fmt.Fprintln(w, "):")
+		for _, js := range st.b.perSource {
+			for _, j := range js {
+				dec := st.decisions[j]
+				verb := "build: "
+				if !dec.build {
+					verb = ""
+				}
+				fmt.Fprintf(w, "#   %s -> %s: %s%s\n", st.b.desc[j], filepath.Base(j.Result()), verb, dec.reason)
+			}
+		}
+	}
+	if staged {
+		fmt.Fprintln(w, "# other outputs:")
+	} else {
+		fmt.Fprintln(w, "# outputs:")
+	}
 	for _, j := range b.all() {
 		desc, ok := b.desc[j]
 		if !ok {
