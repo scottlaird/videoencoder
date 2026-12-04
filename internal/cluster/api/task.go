@@ -53,6 +53,11 @@ type Task struct {
 	Partials []string `json:"partials,omitempty"`
 	// Needs are the encoders and resources it needs.
 	Needs Needs `json:"needs"`
+	// Work estimates how long it takes a typical 16-thread worker, in
+	// seconds, by encoder family ("x265", "hw-qsv", ...) and "decode".
+	// The master learns each worker's speed against it. Empty if
+	// unknown.
+	Work map[string]float64 `json:"work,omitempty"`
 }
 
 // Input is a file a task reads, and its size when it was planned.
@@ -129,6 +134,14 @@ type HeartbeatReply struct {
 // Complete reports a lease that finished.
 type Complete struct {
 	Elapsed time.Duration `json:"elapsed"`
+	Usage
+}
+
+// Usage is what a task's process used, as far as the worker could
+// tell.
+type Usage struct {
+	CPU     time.Duration `json:"cpu,omitempty"`      // user plus system time
+	PeakRSS int64         `json:"peak_rss,omitempty"` // bytes
 }
 
 // Failure classes.
@@ -146,6 +159,7 @@ type Fail struct {
 	Exit    int           `json:"exit"`
 	Stderr  string        `json:"stderr"` // the last 64 KiB
 	Elapsed time.Duration `json:"elapsed"`
+	Usage
 }
 
 // Attempt is the placeholder for a lease's attempt name in a task's

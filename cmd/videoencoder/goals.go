@@ -50,7 +50,7 @@ func goalOptions(req api.GoalRequest, globalPath string) options {
 func goalExec(m *master.Master, globalPath string) master.GoalExec {
 	return func(ctx context.Context, g api.Goal) error {
 		d := deps{
-			runner: &master.Runner{M: m, Local: ffmpeg.ExecRunner{Stdout: os.Stderr, Stderr: os.Stderr}},
+			runner: &master.Runner{M: m, Local: ffmpeg.ExecRunner{Stdout: os.Stderr, Stderr: os.Stderr}, Prober: probe.FFProbe{}},
 			exec:   bench.ExecExecutor{Stderr: os.Stderr},
 			prober: probe.FFProbe{},
 			stdout: io.Discard,

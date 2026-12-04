@@ -337,7 +337,7 @@ func TestInputCheck(t *testing.T) {
 	var ran atomic.Int32
 	c.startWorker("render1", fakeFFmpeg(&ran), 20*time.Millisecond)
 	argv, _ := command(t, media, "m")
-	spec, _, err := (&Runner{M: c.m, Tag: "m"}).task(argv[1:], 0)
+	spec, _, err := (&Runner{M: c.m, Tag: "m"}).task(context.Background(), argv[1:], 0)
 	if err != nil {
 		t.Fatal(err)
 	}

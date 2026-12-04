@@ -79,6 +79,7 @@ func (r ExecRunner) run(ctx context.Context, argv []string, extra *os.File, star
 			started()
 		}
 		err = cmd.Wait()
+		reportProcess(ctx, cmd.ProcessState)
 	}
 	if stderr != nil {
 		stderr.Flush()

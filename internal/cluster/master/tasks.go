@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"log/slog"
+	"math"
 	"net/http"
 	"os"
 	"slices"
@@ -144,9 +145,65 @@ func (m *Master) eligibleLocked(t *task, w *workerState, req api.LeaseRequest) b
 	return true
 }
 
-// nextLocked takes the first queued task w may run, and leases it.
+// holdWithin is how close to the best estimate a worker's must be for
+// it to take a task: a worker more than 25% slower (cost included)
+// leaves it for the better one.
+const holdWithin = 1.25
+
+// preferredLocked reports whether w should take t now rather than
+// leave it for another worker that would finish it sooner. Each
+// worker's estimate is when it would be free for t, plus how long t
+// takes it at its learned speed, times its cost. Tasks of unknown work
+// go to whoever asks.
+func (m *Master) preferredLocked(t *task, w *workerState) bool {
+	if len(t.spec.Work) == 0 {
+		return true
+	}
+	now := m.now()
+	mine := m.secondsLocked(w, t.spec.Work) * w.Cost
+	for _, o := range m.workers {
+		if o == w || t.exclude[o.Name] || !o.connected(now) || !canRunLocked(t, o) {
+			continue
+		}
+		theirs := m.freeInLocked(o, t, now) + m.secondsLocked(o, t.spec.Work)*o.Cost
+		if mine > holdWithin*theirs {
+			return false
+		}
+	}
+	return true
+}
+
+// freeInLocked estimates how many seconds until worker o could start
+// t: none if it's asking for work with room for t, or between
+// requests with nothing running; otherwise when its soonest task
+// should end, taking a task that overruns its estimate to have a
+// tenth of it left. +Inf if nothing it runs has an estimate.
+func (m *Master) freeInLocked(o *workerState, t *task, now time.Time) float64 {
+	if p := o.pending; p != nil && (p.Idle || t.spec.Needs.Resources.Fits(p.Free)) {
+		return 0
+	}
+	soonest, running := math.Inf(1), false
+	for _, ls := range m.leases {
+		if !ls.current || ls.worker != o.Name {
+			continue
+		}
+		running = true
+		if ls.task == nil || len(ls.task.spec.Work) == 0 {
+			continue
+		}
+		est := m.secondsLocked(o, ls.task.spec.Work)
+		soonest = min(soonest, max(est-now.Sub(ls.started).Seconds(), est/10))
+	}
+	if !running && o.pending == nil {
+		return 0
+	}
+	return soonest
+}
+
+// nextLocked takes the first queued task w may run, and should rather
+// than leave for a better worker, and leases it.
 func (m *Master) nextLocked(w *workerState, req api.LeaseRequest) *api.Lease {
-	i := slices.IndexFunc(m.queue, func(t *task) bool { return m.eligibleLocked(t, w, req) })
+	i := slices.IndexFunc(m.queue, func(t *task) bool { return m.eligibleLocked(t, w, req) && m.preferredLocked(t, w) })
 	if i < 0 {
 		return nil
 	}
@@ -271,6 +328,12 @@ func (m *Master) complete(w http.ResponseWriter, r *http.Request, id pki.Identit
 			wk.Finished++
 		}
 		slog.Info("Task done", "task", ls.label, "worker", id.Name, "elapsed", c.Elapsed.Round(time.Second))
+		if wk := m.workers[id.Name]; wk != nil && len(ls.task.spec.Work) > 0 {
+			m.learnSpeedLocked(wk, ls.task.spec.Work, c.Elapsed)
+		}
+		if c.PeakRSS > 0 {
+			m.learnMemoryLocked(ls.task, c.PeakRSS)
+		}
 		m.finishLocked(ls.task, taskResult{attempt: ls.attempt})
 	default:
 		// Another attempt won, or the lease expired, or the task was
@@ -323,6 +386,10 @@ func (m *Master) fail(w http.ResponseWriter, r *http.Request, id pki.Identity) *
 		return nil
 	}
 	slog.Warn("Task failed", "task", t.label, "worker", id.Name, "class", f.Class, "err", f.Message)
+	if f.PeakRSS > 0 {
+		// It may have run out of memory: estimate more next time.
+		m.learnMemoryLocked(t, f.PeakRSS)
+	}
 	switch {
 	case t.cancelled:
 		// RunTask has already returned.

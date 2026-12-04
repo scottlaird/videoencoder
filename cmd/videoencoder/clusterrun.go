@@ -117,6 +117,10 @@ func runMaster(ctx context.Context, args []string, stderr io.Writer) error {
 		g.cancel()
 		return err
 	}
+	// Only once the lock is ours: what's learned lives beside the goals.
+	if err := m.LoadLearned(filepath.Join(gdir, master.LearnedFile)); err != nil {
+		slog.Warn("Starting without learned speeds", "err", err)
+	}
 	slog.Info("Master listening", "api", listen, "address", mc.Address, "goals", gdir)
 	g.Go(func() error { return m.Serve(ctx, ln) })
 
@@ -280,7 +284,7 @@ func runWorkers(ctx context.Context, args []string, stdout, stderr io.Writer) er
 		return nil
 	}
 	w := tabwriter.NewWriter(stdout, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(w, "WORKER\tSTATE\tTASKS\tIN USE\tHARDWARE\tCOST\tLAST SEEN\tHOST")
+	fmt.Fprintln(w, "WORKER\tSTATE\tTASKS\tIN USE\tHARDWARE\tSPEEDS\tCOST\tLAST SEEN\tHOST")
 	for _, wk := range ws {
 		state := wk.State
 		if !wk.Connected {
@@ -291,10 +295,25 @@ func runWorkers(ctx context.Context, args []string, stdout, stderr io.Writer) er
 			hw = append(hw, fmt.Sprintf("%s×%d", d.Kind, d.Sessions))
 		}
 		use := fmt.Sprintf("%.0f/%.0f threads", wk.InUse.Threads, wk.Caps.Budget.Threads)
-		fmt.Fprintf(w, "%s\t%s\t%d\t%s\t%s\t%g\t%s ago\t%s\n", wk.Name, state, len(wk.Tasks), use, orNone(hw), wk.Cost,
+		fmt.Fprintf(w, "%s\t%s\t%d\t%s\t%s\t%s\t%g\t%s ago\t%s\n", wk.Name, state, len(wk.Tasks), use, orNone(hw), speeds(wk.Speeds), wk.Cost,
 			time.Since(wk.LastSeen).Round(time.Second), describeFacts(wk.Facts))
 	}
 	return w.Flush()
+}
+
+// speeds lists a worker's learned speeds by encoder family, relative to
+// a typical 16-thread host: "svtav1 1.8×, x265 1.6×".
+func speeds(s map[string]float64) string {
+	var out []string
+	for _, f := range slices.Sorted(maps.Keys(s)) {
+		if f != "decode" {
+			out = append(out, fmt.Sprintf("%s %.1f×", f, s[f]))
+		}
+	}
+	if len(out) == 0 {
+		return "not yet"
+	}
+	return strings.Join(out, ", ")
 }
 
 // group runs functions until the first fails, then cancels the rest:
