@@ -19,6 +19,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sync"
 )
 
 // Entry is the last output built in one slot.
@@ -29,8 +30,10 @@ type Entry struct {
 	Args   string `json:"args"`   // the command, for explanations
 }
 
-// Manifest is one video's build state.
+// Manifest is one video's build state. Its methods may be called
+// concurrently, as a video's batches finish.
 type Manifest struct {
+	mu        sync.Mutex
 	dir, file string
 	Entries   map[string]Entry `json:"entries"`
 	// Stream lists the files last written to the stream directory.
@@ -58,6 +61,8 @@ func Load(dir, video string) (*Manifest, error) {
 
 // Save writes the manifest atomically.
 func (m *Manifest) Save() error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	data, err := json.MarshalIndent(m, "", "  ")
 	if err != nil {
 		return err
@@ -84,6 +89,8 @@ const (
 // Explain says why the output for slot, which should be built with key
 // from source, needs building, or UpToDate if it exists.
 func (m *Manifest) Explain(slot, key, source string, outputExists bool) string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	if outputExists {
 		return UpToDate
 	}
@@ -103,6 +110,8 @@ func (m *Manifest) Explain(slot, key, source string, outputExists bool) string {
 // Record notes that slot now holds e, and deletes the output it
 // replaces, if any. The caller saves the manifest.
 func (m *Manifest) Record(slot string, e Entry) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	prev, ok := m.Entries[slot]
 	m.Entries[slot] = e
 	if ok && prev.Output != e.Output {
@@ -114,6 +123,8 @@ func (m *Manifest) Record(slot string, e Entry) error {
 // Prune forgets every slot not in keep and deletes its output. The
 // caller saves the manifest.
 func (m *Manifest) Prune(keep []string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	var errs []error
 	for slot, e := range m.Entries {
 		if !slices.Contains(keep, slot) {
@@ -128,6 +139,8 @@ func (m *Manifest) Prune(keep []string) error {
 // allowed) make up the stream now, and deletes those of the previous
 // stream that aren't among them. The caller saves the manifest.
 func (m *Manifest) SetStream(streamdir string, files []string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	var errs []error
 	for _, f := range m.Stream {
 		if !slices.Contains(files, f) {

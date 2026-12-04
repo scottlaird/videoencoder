@@ -685,7 +685,7 @@ and CORS headers that allow your site's origin and the `Range` header.
 videoencoder is growing a mode where one host, the master, hands encodes
 to several workers sharing storage. So far there's enrollment, a master
 that workers connect to, renders submitted as goals, and status.
-Scheduling is first come, first served, one task per worker; tuning
+Workers take what fits their budgets, first come, first served; tuning
 still runs locally.
 
 ```
@@ -791,6 +791,29 @@ Each task's hardware outputs share one device, the one with the most
 sessions free. Encoder arguments that name a device can say
 `{device}`, such as `args: [-qsv_device, "{device}", ...]`, and the
 worker fills in the device's path.
+
+In a cluster, a video's work runs at once rather than in turn: each
+source's encodes, the audio and the posters are separate tasks, and
+take as many workers as are free. Packaging still waits for them all.
+If one fails, the rest still finish, so the next run has less to do.
+
+A local render encodes all of a source's stale renditions with one
+ffmpeg, so the source is decoded once. In a cluster, a big ladder is
+split into batches that run on different workers, when that pays for
+decoding the source again. The master estimates the work from the
+source's size and length and rough speeds for each encoder family on a
+16-thread host. Under 10 minutes, or with only one worker able to run
+it, a ladder stays whole. Otherwise it's split into as many batches as
+there are workers that can run part of it, with at least 5 minutes of
+work in each. Renditions for one kind of hardware device stay
+together. The rest go largest first, each onto the batch with the
+least work that some worker could still run, so an 8K AV1 ladder
+becomes something like "8K and the small renditions" and "the 4K to 6K
+ones". A batch too big for every worker's memory is split again. The
+split uses the workers connected when the render starts, so after a
+restart the master waits out its 15 seconds of grace first, and a
+resumed goal gets the same batches as before, letting its running
+tasks be adopted.
 
 Each attempt writes its own partial files, named for the worker and
 lease, so two attempts at one task never share a file. The worker
