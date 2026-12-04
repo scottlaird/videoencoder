@@ -54,14 +54,25 @@ type Worker struct {
 	// MasterWait is how long a running task carries on without the
 	// master; default api.MasterWait.
 	MasterWait time.Duration
+	// QuarantineFor is how long a device that fails stays out of use;
+	// default DeviceQuarantine.
+	QuarantineFor time.Duration
+	// Recheck, if set, detects the worker's encoders and devices again,
+	// every RecheckEvery (default an hour) while it's idle. A change is
+	// reported to the master with a new hello.
+	Recheck      func(ctx context.Context) ([]string, []api.Device, error)
+	RecheckEvery time.Duration
 
 	mu      sync.Mutex
 	held    map[string]*held // leases running, or reporting their result
 	rehello chan struct{}    // asks the session to say hello again
 	changed chan struct{}    // closed when a lease starts or ends
 
-	capsOnce   sync.Once
-	capsFilled api.Caps // Caps with the budget filled in
+	capsMu     sync.Mutex
+	capsFilled *api.Caps // Caps with the budget filled in; nil until needed
+	// quarantine holds devices out of use until a time, by kind and
+	// path.
+	quarantine map[api.Device]time.Time
 }
 
 // errRehello ends a session so the next starts at once with a hello:
@@ -89,6 +100,7 @@ func (w *Worker) Run(ctx context.Context) error {
 	w.changed = make(chan struct{})
 	w.mu.Unlock()
 	go w.renewLoop(ctx)
+	go w.recheckLoop(ctx)
 	defer w.waitHeld()
 	for ctx.Err() == nil {
 		err := w.session(ctx)
@@ -147,7 +159,7 @@ func (w *Worker) session(ctx context.Context) error {
 	default:
 	}
 	for {
-		free, idle := w.free()
+		free, idle, quarantined := w.free()
 		if !idle && free.Threads < 1 {
 			// Full: wait for a task to end.
 			select {
@@ -176,7 +188,7 @@ func (w *Worker) session(ctx context.Context) error {
 			}
 		}()
 		var l api.Lease
-		got, err := w.Client.Do(pollCtx, http.MethodPost, api.PathLease, api.LeaseRequest{Free: free, Idle: idle}, &l)
+		got, err := w.Client.Do(pollCtx, http.MethodPost, api.PathLease, api.LeaseRequest{Free: free, Idle: idle, Quarantined: quarantined}, &l)
 		cancelPoll()
 		<-watchDone
 		var e *api.Error

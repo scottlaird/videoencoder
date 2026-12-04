@@ -836,6 +836,40 @@ restart the master waits out its 15 seconds of grace first, and a
 resumed goal gets the same batches as before, letting its running
 tasks be adopted.
 
+Workers can be taken out of service and their work moved:
+
+```
+videoencoder workers drain render1        # finish its tasks, then take no more
+videoencoder workers pause render1        # take no more until resumed
+videoencoder workers resume render1
+videoencoder workers cost scottdesk 3     # use it less eagerly, until it reconnects
+videoencoder workers cost scottdesk 3 --save
+videoencoder workers bounce render1       # move everything it's running elsewhere
+videoencoder tasks bounce 5476f66a09a1    # move one task (its lease, from status)
+```
+
+A drain is for a reboot or a driver update: `workers` shows the worker
+`draining` while its tasks finish, then `drained`, and it's back in
+service when it next connects. A pause lasts until `resume`, across
+restarts of the worker or the master. A cost change applies to work
+not yet leased; it lasts until the worker next connects, or with
+`--save` until changed again. Saved costs and pauses are kept on the
+master, in `workers.json` in the goal directory, not in the worker's
+`worker.yaml`. Bouncing stops a task's ffmpeg within 5 seconds (with
+SIGTERM, then SIGKILL 10 seconds later if it's still going), removes
+its partial, and runs it again elsewhere if another worker can,
+without counting as a failure. Work done so far is lost.
+
+When a hardware encoder fails to start or its device fails (ffmpeg's
+QSV, NVENC, VAAPI, VideoToolbox or AMF device errors), the worker takes
+that device out of use for 30 minutes, and the task tries again
+elsewhere, on another device of the same worker if there's no other
+worker, without counting as a failure for the first few times.
+`workers` shows such a device as out of use. Every hour, while it's
+idle, a worker checks its encoders and devices again, and tells the
+master if they've changed, so a device that's added, removed or fixed
+is noticed without a restart.
+
 Each attempt writes its own partial files, named for the worker and
 lease, so two attempts at one task never share a file. The worker
 heartbeats every 5 seconds. A lease with no heartbeat for 60 seconds is

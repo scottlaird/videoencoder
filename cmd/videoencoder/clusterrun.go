@@ -9,10 +9,12 @@ import (
 	"log/slog"
 	"maps"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime/debug"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"text/tabwriter"
@@ -120,6 +122,9 @@ func runMaster(ctx context.Context, args []string, stderr io.Writer) error {
 	// Only once the lock is ours: what's learned lives beside the goals.
 	if err := m.LoadLearned(filepath.Join(gdir, master.LearnedFile)); err != nil {
 		slog.Warn("Starting without learned speeds", "err", err)
+	}
+	if err := m.LoadSettings(filepath.Join(gdir, master.SettingsFile)); err != nil {
+		slog.Warn("Starting without workers' saved settings", "err", err)
 	}
 	slog.Info("Master listening", "api", listen, "address", mc.Address, "goals", gdir)
 	g.Go(func() error { return m.Serve(ctx, ln) })
@@ -253,7 +258,12 @@ func runWorker(ctx context.Context, args []string, stdout, stderr io.Writer) err
 		slog.Warn("This host's global config maps no logical roots (paths:), so it can't take any tasks")
 	}
 	w := &worker.Worker{Client: client, Own: own, Version: version(), Facts: facts, Cost: wc.Cost,
-		Paths: paths, Tools: map[string]string{"ffmpeg": ffmpegBin}, Caps: caps}
+		Paths: paths, Tools: map[string]string{"ffmpeg": ffmpegBin}, Caps: caps,
+		// Hourly, while idle: a device added, removed or fixed is
+		// noticed without a restart.
+		Recheck: func(ctx context.Context) ([]string, []api.Device, error) {
+			return worker.Detect(ctx, ffmpegBin, wc.Devices, nil)
+		}}
 	slog.Info("Encoders found", "count", len(encoders), "devices", len(devices), "threads", caps.Budget.Threads, "memory_gb", caps.Budget.MemoryGB)
 	err = w.Run(ctx)
 	if errors.Is(err, context.Canceled) {
@@ -275,6 +285,9 @@ func runWorkers(ctx context.Context, args []string, stdout, stderr io.Writer) er
 	if err != nil {
 		return err
 	}
+	if fs.NArg() > 0 {
+		return controlWorker(ctx, client, fs.Args(), stdout)
+	}
 	var ws []api.Worker
 	if _, err := client.Do(ctx, http.MethodGet, api.PathWorkers, nil, &ws); err != nil {
 		return err
@@ -292,13 +305,93 @@ func runWorkers(ctx context.Context, args []string, stdout, stderr io.Writer) er
 		}
 		var hw []string
 		for _, d := range wk.Caps.Devices {
-			hw = append(hw, fmt.Sprintf("%s×%d", d.Kind, d.Sessions))
+			s := fmt.Sprintf("%s×%d", d.Kind, d.Sessions)
+			if slices.ContainsFunc(wk.Quarantined, func(q api.Device) bool { return q.Kind == d.Kind && q.Path == d.Path }) {
+				s += " (out of use)"
+			}
+			hw = append(hw, s)
 		}
 		use := fmt.Sprintf("%.0f/%.0f threads", wk.InUse.Threads, wk.Caps.Budget.Threads)
 		fmt.Fprintf(w, "%s\t%s\t%d\t%s\t%s\t%s\t%g\t%s ago\t%s\n", wk.Name, state, len(wk.Tasks), use, orNone(hw), speeds(wk.Speeds), wk.Cost,
 			time.Since(wk.LastSeen).Round(time.Second), describeFacts(wk.Facts))
 	}
 	return w.Flush()
+}
+
+// controlWorker runs "workers drain|pause|resume|bounce NAME" and
+// "workers cost NAME COST [--save]".
+func controlWorker(ctx context.Context, client *api.Client, args []string, stdout io.Writer) error {
+	usage := errors.New("usage: videoencoder workers [drain|pause|resume|bounce NAME | cost NAME COST [--save]]")
+	save := slices.ContainsFunc(args, func(a string) bool { return a == "--save" || a == "-save" })
+	args = slices.DeleteFunc(slices.Clone(args), func(a string) bool { return a == "--save" || a == "-save" })
+	if len(args) < 2 {
+		return usage
+	}
+	action, name := args[0], args[1]
+	path := api.PathWorkers + "/" + url.PathEscape(name) + "/" + action
+	switch action {
+	case "drain", "pause", "resume":
+		if len(args) != 2 || save {
+			return usage
+		}
+		var w api.Worker
+		if _, err := client.Do(ctx, http.MethodPost, path, nil, &w); err != nil {
+			return err
+		}
+		fmt.Fprintf(stdout, "%s: %s\n", w.Name, w.State)
+	case "bounce":
+		if len(args) != 2 || save {
+			return usage
+		}
+		var r api.BounceReply
+		if _, err := client.Do(ctx, http.MethodPost, path, nil, &r); err != nil {
+			return err
+		}
+		fmt.Fprintf(stdout, "Bounced %d tasks on %s\n", len(r.Bounced), name)
+	case "cost":
+		if len(args) != 3 {
+			return usage
+		}
+		cost, err := strconv.ParseFloat(args[2], 64)
+		if err != nil || cost <= 0 {
+			return fmt.Errorf("cost %q: want a number more than 0", args[2])
+		}
+		var w api.Worker
+		if _, err := client.Do(ctx, http.MethodPost, path, api.CostRequest{Cost: cost, Save: save}, &w); err != nil {
+			return err
+		}
+		how := "until it next connects"
+		if save {
+			how = "saved on the master"
+		}
+		fmt.Fprintf(stdout, "%s: cost %g, %s\n", w.Name, w.Cost, how)
+	default:
+		return usage
+	}
+	return nil
+}
+
+// runTasks runs "videoencoder tasks bounce LEASE".
+func runTasks(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+	fs := flag.NewFlagSet("videoencoder tasks", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	dir, confDir := clusterFlags(fs)
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() != 2 || fs.Arg(0) != "bounce" {
+		return errors.New("usage: videoencoder tasks bounce LEASE")
+	}
+	client, _, err := memberClient(*dir, *confDir, conf.ClientFile)
+	if err != nil {
+		return err
+	}
+	var r api.BounceReply
+	if _, err := client.Do(ctx, http.MethodPost, api.PathTasks+url.PathEscape(fs.Arg(1))+"/bounce", nil, &r); err != nil {
+		return err
+	}
+	fmt.Fprintf(stdout, "Bounced %s\n", strings.Join(r.Bounced, ", "))
+	return nil
 }
 
 // speeds lists a worker's learned speeds by encoder family, relative to

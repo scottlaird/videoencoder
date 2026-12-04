@@ -61,11 +61,16 @@ type prepared struct {
 // prepare maps l's task to this host: its tool to a binary and its
 // paths to mount points. It checks the inputs and makes the
 // directories the task needs.
-func (w *Worker) prepare(l api.Lease, devices map[string]int) (*prepared, *api.Fail) {
+func (w *Worker) prepare(l api.Lease, devices map[string]api.Device) (*prepared, *api.Fail) {
 	t := l.Task
+	for kind := range t.Needs.Resources.Sessions {
+		if _, ok := devices[kind]; !ok {
+			return nil, &api.Fail{Class: api.FailDevice, Message: fmt.Sprintf("every %s device on this worker is out of use after failing", kind)}
+		}
+	}
 	device := ""
-	for kind, i := range devices {
-		device = w.caps().Devices[i].Path
+	for kind, d := range devices {
+		device = d.Path
 		if device == "" {
 			device = "default " + kind
 		}
@@ -130,7 +135,7 @@ func (w *Worker) prepare(l api.Lease, devices map[string]int) (*prepared, *api.F
 // held is a lease this worker is running, or reporting the result of.
 type held struct {
 	lease   api.Lease
-	devices map[string]int // the device it was given, by kind: an index into Caps.Devices
+	devices map[string]api.Device // the device it was given, by kind
 	started time.Time
 	cancel  context.CancelFunc
 	done    chan struct{} // closed once it has stopped and reported
@@ -276,6 +281,14 @@ func (w *Worker) runLease(ctx, runCtx context.Context, h *held) {
 		var ee *exec.ExitError
 		if errors.As(err, &ee) {
 			f.Exit = ee.ExitCode()
+		}
+		if len(h.devices) > 0 && deviceFailure(f.Stderr) {
+			f.Class = api.FailDevice
+			w.mu.Lock()
+			for _, d := range h.devices {
+				w.quarantineLocked(d)
+			}
+			w.mu.Unlock()
 		}
 	}
 	log.Warn("Task failed", "class", f.Class, "err", f.Message)

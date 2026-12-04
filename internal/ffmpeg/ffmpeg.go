@@ -54,6 +54,7 @@ func (r ExecRunner) run(ctx context.Context, argv []string, extra *os.File, star
 	}
 	argv = Quiet(argv)
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	stopGently(cmd)
 	cmd.Env = QuietEnv()
 	if extra != nil {
 		cmd.ExtraFiles = []*os.File{extra}

@@ -97,6 +97,14 @@ Cluster commands, on a host with client.yaml:
   watch     [GOAL]  follow a goal (default: the newest live one)
   cancel    GOAL    stop a goal
   workers           the master's workers
+  workers drain|pause|resume NAME
+                    stop giving a worker work (drain: until it restarts)
+  workers cost NAME COST [--save]
+                    change how eagerly a worker is used (1 is normal)
+  workers bounce NAME
+                    stop a worker's tasks and run them elsewhere
+  tasks bounce LEASE
+                    stop one task and run it elsewhere
 `)
 		fmt.Fprintf(w, "\n%s\n\nFlags without a command (render):\n", argsHelp)
 	} else {

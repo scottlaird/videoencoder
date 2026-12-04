@@ -55,6 +55,9 @@ type Master struct {
 	// learnedPath if set.
 	learned     learned
 	learnedPath string
+	// settings are workers' saved settings, kept in settingsPath.
+	settings     map[string]workerSettings
+	settingsPath string
 
 	mu      sync.Mutex
 	workers map[string]*workerState
@@ -76,6 +79,10 @@ type workerState struct {
 	// pending is the open lease request, if any, updated as the
 	// worker's tasks end and free what they used.
 	pending *api.LeaseRequest
+	// paused and draining keep it from new work; see controlWorker.
+	paused, draining bool
+	// quarantined are devices it last said it had taken out of use.
+	quarantined []api.Device
 }
 
 // connected reports whether w has talked to the master recently.
@@ -109,6 +116,10 @@ func (m *Master) Handler() http.Handler {
 	mux.Handle("POST "+api.PathLeases+"{id}/fail", m.role(pki.RoleWorker, m.fail))
 	mux.Handle("POST "+api.PathRenew, m.role("", m.renew))
 	mux.Handle("GET "+api.PathWorkers, m.role(pki.RoleClient, m.listWorkers))
+	mux.Handle("POST "+api.PathWorkers+"/{name}/{action}", m.role(pki.RoleClient, m.controlWorker))
+	mux.Handle("POST "+api.PathWorkers+"/{name}/cost", m.role(pki.RoleClient, m.setCost))
+	mux.Handle("POST "+api.PathWorkers+"/{name}/bounce", m.role(pki.RoleClient, m.bounceWorker))
+	mux.Handle("POST "+api.PathTasks+"{lease}/bounce", m.role(pki.RoleClient, m.bounceTask))
 	mux.Handle("POST "+api.PathGoals, m.role(pki.RoleClient, m.submitGoal))
 	mux.Handle("GET "+api.PathGoals, m.role(pki.RoleClient, m.listGoals))
 	mux.Handle("GET "+api.PathGoals+"/{id}", m.role(pki.RoleClient, m.getGoal))
@@ -173,6 +184,15 @@ func (m *Master) hello(w http.ResponseWriter, r *http.Request, id pki.Identity) 
 	if wk.Cost <= 0 {
 		wk.Cost = 1
 	}
+	// A cost set without --save lasts until now; a drain ends when the
+	// worker comes back, as after the reboot it was drained for.
+	saved := m.settings[id.Name]
+	if saved.Cost > 0 {
+		wk.Cost = saved.Cost
+	}
+	wk.paused = saved.Paused
+	wk.draining = false
+	wk.quarantined = nil
 	wk.Since, wk.LastSeen = now, now
 	reply := api.HelloReply{Adopt: []string{}, Kill: []string{}, Heartbeat: int(api.HeartbeatEvery / time.Second)}
 	m.helloLeasesLocked(id.Name, h.Leases, &reply)
@@ -217,6 +237,7 @@ func (m *Master) lease(w http.ResponseWriter, r *http.Request, id pki.Identity) 
 	defer t.Stop()
 	m.mu.Lock()
 	wk.pending = &req
+	wk.quarantined = req.Quarantined
 	m.mu.Unlock()
 	defer func() {
 		m.mu.Lock()
@@ -294,27 +315,30 @@ func (m *Master) listWorkers(w http.ResponseWriter, r *http.Request, id pki.Iden
 func (m *Master) Workers() []api.Worker {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	now := m.now()
 	var out []api.Worker
 	for _, name := range slices.Sorted(maps.Keys(m.workers)) {
-		wk := m.workers[name]
-		w := wk.Worker
-		w.Connected = wk.connected(now)
-		w.Tasks = []api.Running{}
-		w.InUse = api.Resources{}
-		for _, ls := range m.leases {
-			if ls.current && ls.worker == name {
-				w.Tasks = append(w.Tasks, ls.running())
-				if ls.task != nil {
-					w.InUse = w.InUse.Add(ls.task.spec.Needs.Resources)
-				}
-			}
-		}
-		slices.SortFunc(w.Tasks, func(a, b api.Running) int { return a.Started.Compare(b.Started) })
-		w.Speeds = maps.Clone(m.learned.Speeds[name])
-		out = append(out, w)
+		out = append(out, m.workerLocked(m.workers[name]))
 	}
 	return out
+}
+
+// workerLocked is wk as clients see it.
+func (m *Master) workerLocked(wk *workerState) api.Worker {
+	w := wk.Worker
+	w.Connected = wk.connected(m.now())
+	w.State = m.stateLocked(wk)
+	w.Tasks = []api.Running{}
+	w.InUse = api.Resources{}
+	for _, ls := range m.currentLeasesLocked(wk.Name) {
+		w.Tasks = append(w.Tasks, ls.running())
+		if ls.task != nil {
+			w.InUse = w.InUse.Add(ls.task.spec.Needs.Resources)
+		}
+	}
+	slices.SortFunc(w.Tasks, func(a, b api.Running) int { return a.Started.Compare(b.Started) })
+	w.Speeds = maps.Clone(m.learned.Speeds[wk.Name])
+	w.Quarantined = wk.quarantined
+	return w
 }
 
 // RenewOwn re-issues the master's server certificate, for the same

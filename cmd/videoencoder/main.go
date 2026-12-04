@@ -786,7 +786,7 @@ func printPlan(ctx context.Context, r *config.Resolved, d deps, only string) err
 
 // clusterCommands are the commands for running and using a cluster,
 // which take their own flags.
-var clusterCommands = map[string]bool{"cluster": true, "master": true, "worker": true, "workers": true, "status": true, "watch": true, "cancel": true}
+var clusterCommands = map[string]bool{"cluster": true, "master": true, "worker": true, "workers": true, "status": true, "watch": true, "cancel": true, "tasks": true}
 
 func main() {
 	if len(os.Args) > 1 && clusterCommands[os.Args[1]] {
@@ -807,6 +807,8 @@ func main() {
 			err = runWatch(ctx, args, os.Stderr)
 		case "cancel":
 			err = runCancel(ctx, args, os.Stdout, os.Stderr)
+		case "tasks":
+			err = runTasks(ctx, args, os.Stdout, os.Stderr)
 		}
 		stop()
 		if errors.Is(err, flag.ErrHelp) {
