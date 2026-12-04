@@ -113,10 +113,59 @@ func (w *Worker) prepare(l api.Lease) (*prepared, *api.Fail) {
 	return p, nil
 }
 
+// held is a lease this worker is running, or reporting the result of.
+type held struct {
+	lease   api.Lease
+	started time.Time
+	cancel  context.CancelFunc
+	done    chan struct{} // closed once it has stopped and reported
+
+	mu     sync.Mutex
+	reason string // why it was stopped, if it was: a heartbeat answer or api.FailLost
+}
+
+// stop stops the task, for reason.
+func (h *held) stop(reason string) {
+	h.mu.Lock()
+	if h.reason == "" {
+		h.reason = reason
+	}
+	h.mu.Unlock()
+	h.cancel()
+}
+
+func (h *held) stopReason() string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.reason
+}
+
+// start runs l in the background. It runs until it ends or is stopped,
+// not just until the session does: a task carries on while the worker
+// reconnects to a restarted master, which adopts it.
+func (w *Worker) start(ctx context.Context, l api.Lease) {
+	runCtx, cancel := context.WithCancel(ctx)
+	h := &held{lease: l, started: time.Now(), cancel: cancel, done: make(chan struct{})}
+	w.mu.Lock()
+	w.held[l.ID] = h
+	w.mu.Unlock()
+	go func() {
+		defer func() {
+			cancel()
+			w.mu.Lock()
+			delete(w.held, l.ID)
+			w.mu.Unlock()
+			close(h.done)
+		}()
+		w.runLease(ctx, runCtx, h)
+	}()
+}
+
 // runLease runs one lease to the end, heartbeating while it runs, and
-// reports the result.
-func (w *Worker) runLease(ctx context.Context, l api.Lease) {
-	start := time.Now()
+// reports the result. ctx is the worker's; runCtx ends when the task
+// is stopped.
+func (w *Worker) runLease(ctx, runCtx context.Context, h *held) {
+	l := h.lease
 	log := slog.With("lease", l.ID, "task", l.Label)
 	p, fail := w.prepare(l)
 	if fail != nil {
@@ -126,19 +175,8 @@ func (w *Worker) runLease(ctx context.Context, l api.Lease) {
 	}
 	log.Info("Running a task", "argv", p.argv)
 
-	runCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
 	var mu sync.Mutex
 	var last api.Heartbeat
-	stopReason := "" // why the task was stopped, if it was: a heartbeat answer or api.FailLost
-	setStop := func(reason string) {
-		mu.Lock()
-		if stopReason == "" {
-			stopReason = reason
-		}
-		mu.Unlock()
-		cancel()
-	}
 	hbDone := make(chan struct{})
 	go func() {
 		defer close(hbDone)
@@ -156,43 +194,41 @@ func (w *Worker) runLease(ctx context.Context, l api.Lease) {
 			mu.Unlock()
 			var reply api.HeartbeatReply
 			_, err := w.Client.Do(runCtx, http.MethodPost, api.PathLeases+l.ID+"/heartbeat", hb, &reply)
+			var e *api.Error
 			switch {
 			case err == nil && reply.Action == api.HeartbeatOK:
 				lastOK = time.Now()
 			case err == nil:
 				log.Info("The master stopped the task", "action", reply.Action)
-				setStop(reply.Action)
+				h.stop(reply.Action)
 				return
 			case runCtx.Err() != nil:
 				return
-			default:
-				var e *api.Error
-				if errors.As(err, &e) && e.Status == http.StatusConflict {
-					setStop(api.HeartbeatLost)
-					return
-				}
-				if time.Since(lastOK) > api.LeaseTTL {
-					log.Warn("No heartbeat for the lease's lifetime; stopping, since the master has given the task to another worker", "err", err)
-					setStop(api.FailLost)
-					return
-				}
+			case errors.As(err, &e) && e.Status == http.StatusConflict:
+				// The master doesn't know the lease: it has restarted.
+				// A hello tells it, and it adopts the task or says to
+				// stop.
+				w.askRehello()
+			case time.Since(lastOK) > w.masterWait():
+				log.Warn("No word from the master for too long; stopping the task", "err", err, "after", w.masterWait())
+				h.stop(api.FailLost)
+				return
 			}
 		}
 	}()
 
 	stderr := &tail{n: stderrTail}
+	start := time.Now()
 	err := w.exec()(runCtx, p.argv, l.Task.Total, func(pr ffmpeg.Progress) {
 		mu.Lock()
 		last = api.Heartbeat{Encoded: pr.Encoded, Total: pr.Total, Elapsed: pr.Elapsed}
 		mu.Unlock()
 	}, stderr)
-	cancel()
+	reason := h.stopReason()
+	h.cancel()
 	<-hbDone
 	elapsed := time.Since(start)
 
-	mu.Lock()
-	reason := stopReason
-	mu.Unlock()
 	if err == nil && reason == "" {
 		log.Info("Task done", "elapsed", elapsed.Round(time.Second))
 		w.report(ctx, l.ID, "complete", api.Complete{Elapsed: elapsed})
@@ -224,17 +260,25 @@ func (w *Worker) runLease(ctx context.Context, l api.Lease) {
 	w.report(ctx, l.ID, "fail", f)
 }
 
-// report sends a lease's result, retrying network errors and 503s for
-// up to reportFor: long enough to ride out a master restart.
+// report sends a lease's result. It retries network errors and 503s,
+// and a master that doesn't know the lease (after a restart, until a
+// hello tells it), for up to the master wait: long enough to ride out
+// a master restart.
 func (w *Worker) report(ctx context.Context, lease, what string, body any) {
-	deadline := time.Now().Add(reportFor)
+	deadline := time.Now().Add(w.masterWait())
 	b := api.Backoff{Min: time.Second, Max: 30 * time.Second}
 	for {
 		_, err := w.Client.Do(ctx, http.MethodPost, api.PathLeases+lease+"/"+what, body, nil)
 		if err == nil || ctx.Err() != nil {
 			return
 		}
-		if !api.Retryable(err) || time.Now().After(deadline) {
+		var e *api.Error
+		unknown := errors.As(err, &e) && e.Status == http.StatusConflict
+		if unknown {
+			w.askRehello()
+			b.Max = 5 * time.Second
+		}
+		if !api.Retryable(err) && !unknown || time.Now().After(deadline) {
 			slog.Warn("Couldn't report a task's result", "lease", lease, "result", what, "err", err)
 			return
 		}
@@ -244,8 +288,12 @@ func (w *Worker) report(ctx context.Context, lease, what string, body any) {
 	}
 }
 
-// reportFor is how long a worker keeps trying to report a result.
-const reportFor = 10 * time.Minute
+func (w *Worker) masterWait() time.Duration {
+	if w.MasterWait > 0 {
+		return w.MasterWait
+	}
+	return api.MasterWait
+}
 
 func (w *Worker) heartbeatEvery() time.Duration {
 	if w.HeartbeatEvery > 0 {

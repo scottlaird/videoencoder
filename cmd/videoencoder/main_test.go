@@ -42,8 +42,27 @@ func TestForced(t *testing.T) {
 		{"poster", "poster", true},
 	}
 	for _, tt := range tests {
-		if got := forced(tt.glob, &ffmpeg.Job{Slot: tt.slot}); got != tt.want {
+		if got := (deps{}).forced(tt.glob, &ffmpeg.Job{Slot: tt.slot}); got != tt.want {
 			t.Errorf("forced(%q, %q) = %v, want %v", tt.glob, tt.slot, got, tt.want)
+		}
+	}
+
+	// An output written since the rebuild was asked for counts as
+	// rebuilt; an older one doesn't.
+	dir := t.TempDir()
+	old, fresh := filepath.Join(dir, "old.mp4"), filepath.Join(dir, "fresh.mp4")
+	os.WriteFile(old, nil, 0o644)
+	os.WriteFile(fresh, nil, 0o644)
+	since := time.Now()
+	os.Chtimes(old, since.Add(-time.Hour), since.Add(-time.Hour))
+	os.Chtimes(fresh, since.Add(time.Second), since.Add(time.Second))
+	d := deps{rebuiltSince: since}
+	for _, tt := range []struct {
+		out  string
+		want bool
+	}{{old, true}, {fresh, false}, {filepath.Join(dir, "missing.mp4"), true}} {
+		if got := d.forced("*", &ffmpeg.Job{Slot: "main/av1-1080", Output: tt.out}); got != tt.want {
+			t.Errorf("forced(%s) since the goal began = %v, want %v", filepath.Base(tt.out), got, tt.want)
 		}
 	}
 }

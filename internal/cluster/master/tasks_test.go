@@ -376,3 +376,24 @@ func TestBatchOnWorker(t *testing.T) {
 		t.Errorf("manifest says %q, want up to date", got)
 	}
 }
+
+func TestSweepPartials(t *testing.T) {
+	dir := t.TempDir()
+	old := time.Now().Add(-48 * time.Hour)
+	for _, n := range []string{"a.partial-w1-x.mp4", "b.partial-w2-y.mp4", "c.mp4"} {
+		os.WriteFile(filepath.Join(dir, n), nil, 0o644)
+		os.Chtimes(filepath.Join(dir, n), old, old)
+	}
+	os.WriteFile(filepath.Join(dir, "d.partial-w3-z.mp4"), nil, 0o644) // still being written
+	os.MkdirAll(filepath.Join(dir, "thumbs.k.partial-w1-x"), 0o755)
+	os.Chtimes(filepath.Join(dir, "thumbs.k.partial-w1-x"), old, old)
+	sweepPartials(dir, time.Now().Add(-partialMaxAge))
+	var left []string
+	entries, _ := os.ReadDir(dir)
+	for _, e := range entries {
+		left = append(left, e.Name())
+	}
+	if strings.Join(left, " ") != "c.mp4 d.partial-w3-z.mp4" {
+		t.Errorf("left %v, want the finished file and the fresh partial", left)
+	}
+}

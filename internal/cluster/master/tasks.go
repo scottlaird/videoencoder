@@ -22,6 +22,7 @@ const maxAttempts = 3
 
 // task is one piece of work waiting for, or leased to, a worker.
 type task struct {
+	key      string // spec.Key()
 	label    string
 	spec     api.Task // with api.Attempt placeholders
 	roots    []string
@@ -40,17 +41,29 @@ type taskResult struct {
 	err     error
 }
 
-// leaseState is one attempt at a task.
+// leaseState is one attempt at a task. A lease this master never
+// issued, which a worker still runs after a master restart, is an
+// orphan: task is nil until a goal asks for a task with its key.
 type leaseState struct {
 	id, worker, attempt string
-	task                *task
+	key, label          string
+	task                *task // nil for an orphan
 	started, deadline   time.Time
 	progress            api.Heartbeat
 	partials            []string // on this host, for cleanup
-	current             bool     // still the task's live attempt
+	current             bool     // still running, as far as the master knows
 	reported            bool     // the worker sent its result
 	ended               time.Time
+
+	// For orphans: when the master learned of it, and whether it
+	// finished with its outputs in place, waiting to be claimed.
+	orphaned  time.Time
+	succeeded bool
 }
+
+// adoptWait is how long an orphan lease waits for a goal to claim it
+// before the master stops it, or deletes its finished output.
+const adoptWait = 5 * time.Minute
 
 // TaskError is a task that failed on every attempt.
 type TaskError struct {
@@ -67,10 +80,16 @@ func (e *TaskError) Error() string {
 // replaces api.Attempt in the task's paths. progress, if set, gets
 // each heartbeat. When ctx ends, a running attempt is told to stop.
 func (m *Master) RunTask(ctx context.Context, label string, spec api.Task, progress func(api.Heartbeat)) (string, error) {
-	t := &task{label: label, spec: spec, roots: spec.Roots(), progress: progress, exclude: map[string]bool{}, done: make(chan taskResult, 1)}
+	t := &task{key: spec.Key(), label: label, spec: spec, roots: spec.Roots(), progress: progress, exclude: map[string]bool{}, done: make(chan taskResult, 1)}
 	m.mu.Lock()
-	m.queue = append(m.queue, t)
-	m.kickLocked()
+	if attempt, ok := m.claimOrphanLocked(t); ok {
+		m.mu.Unlock()
+		return attempt, nil
+	}
+	if t.lease == nil {
+		m.queue = append(m.queue, t)
+		m.kickLocked()
+	}
 	m.mu.Unlock()
 	select {
 	case r := <-t.done:
@@ -134,7 +153,7 @@ func (m *Master) nextLocked(w *workerState) *api.Lease {
 	spec := t.spec
 	spec.Args, spec.Dirs, spec.Partials = sub(spec.Args), sub(spec.Dirs), sub(spec.Partials)
 	now := m.now()
-	ls := &leaseState{id: id, worker: w.Name, attempt: attempt, task: t, started: now, deadline: now.Add(m.ttl), current: true}
+	ls := &leaseState{id: id, worker: w.Name, attempt: attempt, key: t.key, label: t.label, task: t, started: now, deadline: now.Add(m.ttl), current: true}
 	for _, p := range spec.Partials {
 		if local, err := api.Detokenize(m.Paths, p); err == nil {
 			ls.partials = append(ls.partials, local)
@@ -143,7 +162,7 @@ func (m *Master) nextLocked(w *workerState) *api.Lease {
 	t.lease = ls
 	m.leases[id] = ls
 	slog.Info("Leased a task", "task", t.label, "worker", w.Name, "lease", id)
-	return &api.Lease{ID: id, Label: t.label, Task: spec}
+	return &api.Lease{ID: id, Key: t.key, Label: t.label, Task: spec}
 }
 
 func newLeaseID() string {
@@ -193,6 +212,13 @@ func (m *Master) heartbeat(w http.ResponseWriter, r *http.Request, id pki.Identi
 	switch {
 	case !ls.current:
 		action = api.HeartbeatLost
+	case ls.task == nil && m.now().Sub(ls.orphaned) > m.adoptWait:
+		slog.Info("No goal claimed an orphaned task; stopping it", "task", ls.label, "worker", ls.worker)
+		ls.current, ls.ended = false, m.now()
+		action = api.HeartbeatLost
+	case ls.task == nil:
+		ls.deadline = m.now().Add(m.ttl)
+		ls.progress = hb
 	case ls.task.cancelled:
 		action = api.HeartbeatCancel
 	default:
@@ -223,12 +249,16 @@ func (m *Master) complete(w http.ResponseWriter, r *http.Request, id pki.Identit
 	switch {
 	case ls.reported:
 		// A retry of a report already handled.
+	case ls.current && ls.task == nil:
+		// An orphan: keep its output for the goal that wants it.
+		ls.current, ls.ended, ls.reported, ls.succeeded = false, m.now(), true, true
+		slog.Info("An orphaned task finished; holding its output for its goal", "task", ls.label, "worker", id.Name)
 	case ls.current && !ls.task.cancelled:
 		ls.current, ls.ended, ls.reported = false, m.now(), true
 		if wk := m.workers[id.Name]; wk != nil {
 			wk.Finished++
 		}
-		slog.Info("Task done", "task", ls.task.label, "worker", id.Name, "elapsed", c.Elapsed.Round(time.Second))
+		slog.Info("Task done", "task", ls.label, "worker", id.Name, "elapsed", c.Elapsed.Round(time.Second))
 		m.finishLocked(ls.task, taskResult{attempt: ls.attempt})
 	default:
 		// Another attempt won, or the lease expired, or the task was
@@ -241,7 +271,7 @@ func (m *Master) complete(w http.ResponseWriter, r *http.Request, id pki.Identit
 	}
 	m.mu.Unlock()
 	if len(stale) > 0 {
-		slog.Info("Discarding the output of an attempt that's no longer wanted", "task", ls.task.label, "worker", id.Name, "files", len(stale))
+		slog.Info("Discarding the output of an attempt that's no longer wanted", "task", ls.label, "worker", id.Name, "files", len(stale))
 		for _, p := range stale {
 			os.RemoveAll(p)
 		}
@@ -270,6 +300,11 @@ func (m *Master) fail(w http.ResponseWriter, r *http.Request, id pki.Identity) *
 	t := ls.task
 	if wk := m.workers[id.Name]; wk != nil {
 		wk.Failed++
+	}
+	if t == nil {
+		slog.Info("An orphaned task failed", "task", ls.label, "worker", id.Name, "class", f.Class, "err", f.Message)
+		api.WriteJSON(w, http.StatusOK, struct{}{})
+		return nil
 	}
 	slog.Warn("Task failed", "task", t.label, "worker", id.Name, "class", f.Class, "err", f.Message)
 	switch {
@@ -318,11 +353,20 @@ func (m *Master) expire() {
 	for id, ls := range m.leases {
 		switch {
 		case ls.current && now.After(ls.deadline):
-			slog.Warn("Lease expired; requeueing the task", "task", ls.task.label, "worker", ls.worker, "lease", id)
 			ls.current, ls.ended = false, now
+			if ls.task == nil {
+				continue
+			}
+			slog.Warn("Lease expired; requeueing the task", "task", ls.label, "worker", ls.worker, "lease", id)
 			if !ls.task.cancelled {
 				m.requeueLocked(ls.task)
 			}
+		case ls.task == nil && ls.succeeded && now.Sub(ls.ended) > m.adoptWait:
+			slog.Info("No goal claimed an orphaned task's output; deleting it", "task", ls.label, "files", len(ls.partials))
+			for _, p := range ls.partials {
+				os.RemoveAll(p)
+			}
+			delete(m.leases, id)
 		case !ls.current && !ls.ended.IsZero() && now.Sub(ls.ended) > time.Hour:
 			delete(m.leases, id)
 		}
@@ -357,7 +401,7 @@ func (m *Master) Running() []api.Running {
 }
 
 func (ls *leaseState) running() api.Running {
-	return api.Running{Lease: ls.id, Label: ls.task.label, Worker: ls.worker, Started: ls.started, Progress: ls.progress}
+	return api.Running{Lease: ls.id, Label: ls.label, Worker: ls.worker, Started: ls.started, Progress: ls.progress}
 }
 
 // Queued is how many tasks are waiting for a worker.
@@ -365,4 +409,100 @@ func (m *Master) Queued() int {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return len(m.queue)
+}
+
+// claimOrphanLocked matches t with a lease a worker was running before
+// the master restarted. A running one becomes t's lease; a finished one
+// is t's result, if its outputs are still there.
+func (m *Master) claimOrphanLocked(t *task) (string, bool) {
+	for _, ls := range m.leases {
+		if ls.task != nil || ls.key != t.key {
+			continue
+		}
+		switch {
+		case ls.current:
+			slog.Info("Adopting a task a worker kept running", "task", t.label, "worker", ls.worker, "lease", ls.id)
+			ls.task, ls.label, t.lease = t, t.label, ls
+			return "", false
+		case ls.succeeded:
+			delete(m.leases, ls.id)
+			for _, p := range ls.partials {
+				if _, err := os.Stat(p); err != nil {
+					slog.Warn("An orphaned task's output is missing; running it again", "task", t.label, "path", p)
+					return "", false
+				}
+			}
+			slog.Info("Adopting a task a worker finished while the master was away", "task", t.label, "worker", ls.worker)
+			return ls.attempt, true
+		}
+	}
+	return "", false
+}
+
+// helloLeasesLocked reconciles the leases a worker says it holds with
+// what the master knows, and says which it may keep.
+func (m *Master) helloLeasesLocked(worker string, held []api.HeldLease, reply *api.HelloReply) {
+	now := m.now()
+	listed := map[string]bool{}
+	for _, h := range held {
+		listed[h.ID] = true
+	}
+	// A lease the master thinks the worker holds but it doesn't list is
+	// gone: requeue its task now rather than waiting for it to expire.
+	for _, ls := range m.leases {
+		if ls.worker != worker || !ls.current || listed[ls.id] {
+			continue
+		}
+		ls.current, ls.ended = false, now
+		if ls.task != nil && !ls.task.cancelled {
+			slog.Info("Worker no longer has a lease; requeueing its task", "worker", worker, "task", ls.label)
+			m.requeueLocked(ls.task)
+		}
+	}
+	for _, h := range held {
+		ls := m.leases[h.ID]
+		switch {
+		case ls != nil && ls.worker == worker && ls.current && (ls.task == nil || !ls.task.cancelled):
+			reply.Adopt = append(reply.Adopt, h.ID)
+			continue
+		case ls != nil:
+			reply.Kill = append(reply.Kill, h.ID)
+			continue
+		}
+		// A lease from before the master restarted. A goal may already
+		// want its task again: take it off the queue. If another worker
+		// already runs it, this copy isn't needed.
+		var queued *task
+		dup := false
+		for _, t := range m.queue {
+			if t.key == h.Key && queued == nil {
+				queued = t
+			}
+		}
+		for _, o := range m.leases {
+			if o.current && o.key == h.Key && o.task != nil {
+				dup = true
+			}
+		}
+		if dup || h.Key == "" {
+			reply.Kill = append(reply.Kill, h.ID)
+			continue
+		}
+		ls = &leaseState{id: h.ID, worker: worker, attempt: worker + "-" + h.ID, key: h.Key, label: h.Label,
+			started: h.Started, deadline: now.Add(m.ttl), current: true, orphaned: now}
+		for _, p := range h.Partials {
+			if local, err := api.Detokenize(m.Paths, p); err == nil {
+				ls.partials = append(ls.partials, local)
+			}
+		}
+		m.leases[h.ID] = ls
+		if queued != nil {
+			m.queue = slices.DeleteFunc(m.queue, func(t *task) bool { return t == queued })
+			ls.task, ls.label, queued.lease = queued, queued.label, ls
+			slog.Info("Adopting a task a worker kept running", "task", ls.label, "worker", worker, "lease", h.ID)
+		} else {
+			slog.Info("A worker is running a task from before the restart; holding it for its goal", "task", h.Label, "worker", worker, "lease", h.ID)
+		}
+		reply.Adopt = append(reply.Adopt, h.ID)
+	}
 }

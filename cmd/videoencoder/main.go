@@ -157,6 +157,9 @@ type deps struct {
 	prober probe.Prober
 	stdout io.Writer
 	paths  config.Paths // this host's logical roots
+	// rebuiltSince, if set, is when the run's --rebuild was first
+	// asked for; outputs written since then count as rebuilt.
+	rebuiltSince time.Time
 }
 
 // item is one video to process, with the loader for its config.
@@ -388,9 +391,19 @@ func prepare(ctx context.Context, r *config.Resolved, d deps) (*built, error) {
 	return b, err
 }
 
-// forced reports whether the --rebuild glob matches j's slot.
-func forced(rebuild string, j *ffmpeg.Job) bool {
-	return rebuild != "" && matches(rebuild, j.Slot)
+// forced reports whether the --rebuild glob matches j's slot, and j
+// wasn't already rebuilt since d.rebuiltSince: a goal resumed after the
+// master restarts doesn't rebuild what it rebuilt before.
+func (d deps) forced(rebuild string, j *ffmpeg.Job) bool {
+	if rebuild == "" || !matches(rebuild, j.Slot) {
+		return false
+	}
+	if !d.rebuiltSince.IsZero() && j.Output != "" {
+		if st, err := os.Stat(j.Result()); err == nil && !st.ModTime().Before(d.rebuiltSince) {
+			return false
+		}
+	}
+	return true
 }
 
 // matches reports whether glob matches slot. A glob without a "/"
@@ -466,7 +479,7 @@ func render(ctx context.Context, r *config.Resolved, d deps, rebuild, only strin
 		}
 		for _, j := range js {
 			added := true
-			if forced(rebuild, j) {
+			if d.forced(rebuild, j) {
 				batch.Add(j)
 			} else if added, err = batch.AddIfNeeded(j); err != nil {
 				return err
@@ -518,7 +531,7 @@ func render(ctx context.Context, r *config.Resolved, d deps, rebuild, only strin
 	audio := ""
 	if b.audio != nil {
 		err := step(ctx, r.Name, "audio", func() error {
-			return ffmpeg.RunIfNeeded(ctx, d.runner, b.manifest, b.audio, forced(rebuild, b.audio))
+			return ffmpeg.RunIfNeeded(ctx, d.runner, b.manifest, b.audio, d.forced(rebuild, b.audio))
 		})
 		if err != nil {
 			return fmt.Errorf("extracting audio: %w", err)
@@ -626,7 +639,7 @@ func runPosters(ctx context.Context, d deps, b *built, rebuild string) error {
 			batch = &ffmpeg.Batch{Manifest: b.manifest}
 			batches[p.Job.Input] = batch
 		}
-		if forced(rebuild, p.Job) {
+		if d.forced(rebuild, p.Job) {
 			batch.Add(p.Job)
 		} else if _, err := batch.AddIfNeeded(p.Job); err != nil {
 			return err

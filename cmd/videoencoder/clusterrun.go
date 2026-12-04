@@ -90,6 +90,9 @@ func runMaster(ctx context.Context, args []string, stderr io.Writer) error {
 		return err
 	}
 	m := master.New(ca, reg, server, version())
+	// Workers running tasks from before a restart reconnect within a
+	// heartbeat or two; give them that long before handing out work.
+	m.AdoptGrace = 15 * time.Second
 	globalPath := config.DefaultGlobalPath()
 	if m.Paths, err = config.LoadPaths(globalPath); err != nil {
 		return err

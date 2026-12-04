@@ -39,10 +39,17 @@ type Master struct {
 	Exec  GoalExec
 	Check func(api.GoalRequest) error
 
-	// now, poll and ttl are replaced in tests.
-	now  func() time.Time
-	poll time.Duration // how long a lease request is held open
-	ttl  time.Duration // how long a lease lasts without a heartbeat
+	// AdoptGrace is how long after starting the master hands out no new
+	// work, so workers still running tasks from before a restart can
+	// reconnect and have them adopted rather than duplicated.
+	AdoptGrace time.Duration
+
+	// now, poll, ttl and adoptWait are replaced in tests.
+	now       func() time.Time
+	poll      time.Duration // how long a lease request is held open
+	ttl       time.Duration // how long a lease lasts without a heartbeat
+	adoptWait time.Duration // how long an orphan lease waits to be claimed
+	leaseFrom time.Time     // no new leases before this
 
 	mu      sync.Mutex
 	workers map[string]*workerState
@@ -74,7 +81,7 @@ const connectedWithin = api.LeasePoll + 15*time.Second
 
 // New makes a master.
 func New(ca *pki.CA, registry *pki.Registry, server *pki.Keypair, version string) *Master {
-	return &Master{CA: ca, Registry: registry, Server: server, Version: version, now: time.Now, poll: api.LeasePoll, ttl: api.LeaseTTL,
+	return &Master{CA: ca, Registry: registry, Server: server, Version: version, now: time.Now, poll: api.LeasePoll, ttl: api.LeaseTTL, adoptWait: adoptWait,
 		workers: map[string]*workerState{}, leases: map[string]*leaseState{}, kick: make(chan struct{}),
 		goals: map[string]*goalRun{}}
 }
@@ -159,30 +166,8 @@ func (m *Master) hello(w http.ResponseWriter, r *http.Request, id pki.Identity) 
 		wk.Cost = 1
 	}
 	wk.Since, wk.LastSeen = now, now
-	// A worker that says hello runs only the leases it lists. Any other
-	// lease the master thinks it holds is gone: requeue its task now
-	// rather than waiting for it to expire.
 	reply := api.HelloReply{Adopt: []string{}, Kill: []string{}, Heartbeat: int(api.HeartbeatEvery / time.Second)}
-	for _, ls := range m.leases {
-		if ls.worker != id.Name || !ls.current {
-			continue
-		}
-		if slices.Contains(h.Leases, ls.id) {
-			continue
-		}
-		slog.Info("Worker restarted without a lease; requeueing its task", "worker", id.Name, "task", ls.task.label)
-		ls.current, ls.ended = false, now
-		if !ls.task.cancelled {
-			m.requeueLocked(ls.task)
-		}
-	}
-	for _, l := range h.Leases {
-		if ls := m.leases[l]; ls != nil && ls.worker == id.Name && ls.current && !ls.task.cancelled {
-			reply.Adopt = append(reply.Adopt, l)
-		} else {
-			reply.Kill = append(reply.Kill, l)
-		}
-	}
+	m.helloLeasesLocked(id.Name, h.Leases, &reply)
 	m.kickLocked()
 	m.mu.Unlock()
 	slog.Info("Worker said hello", "worker", id.Name, "version", h.Version, "roots", h.Roots, "leases", len(h.Leases))
@@ -224,7 +209,13 @@ func (m *Master) lease(w http.ResponseWriter, r *http.Request, id pki.Identity) 
 	defer t.Stop()
 	for {
 		m.mu.Lock()
-		l := m.nextLocked(wk)
+		var l *api.Lease
+		var graceOver <-chan time.Time
+		if wait := m.leaseFrom.Sub(m.now()); wait > 0 {
+			graceOver = time.After(wait)
+		} else {
+			l = m.nextLocked(wk)
+		}
 		kick := m.kick
 		m.mu.Unlock()
 		if l != nil {
@@ -233,6 +224,8 @@ func (m *Master) lease(w http.ResponseWriter, r *http.Request, id pki.Identity) 
 		}
 		select {
 		case <-kick:
+			continue
+		case <-graceOver:
 			continue
 		case <-t.C:
 		case <-r.Context().Done():
@@ -343,6 +336,9 @@ func (m *Master) Serve(ctx context.Context, ln net.Listener) error {
 		// seeing in the log.
 		ErrorLog: slog.NewLogLogger(slog.Default().Handler(), slog.LevelInfo),
 	}
+	m.mu.Lock()
+	m.leaseFrom = m.now().Add(m.AdoptGrace)
+	m.mu.Unlock()
 	go m.expireLoop(ctx)
 	return serve(ctx, srv, tls.NewListener(ln, srv.TLSConfig))
 }

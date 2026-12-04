@@ -54,6 +54,8 @@ func goalExec(m *master.Master, globalPath string) master.GoalExec {
 			exec:   bench.ExecExecutor{Stderr: os.Stderr},
 			prober: probe.FFProbe{},
 			stdout: io.Discard,
+			// A resumed goal doesn't rebuild what it already rebuilt.
+			rebuiltSince: g.Created,
 		}
 		return run(ctx, goalOptions(g.GoalRequest, globalPath), d)
 	}

@@ -744,7 +744,9 @@ master stops stays live and resumes when it starts again, rebuilding
 only what isn't done. `master.lock` in that directory keeps two masters
 off it: the running master rewrites it every 10 seconds, and another
 refuses to start while it's under a minute old, unless given
-`--take-over`. Finished goals are kept for a week.
+`--take-over`. Finished goals are kept for a week. A resumed goal
+doesn't rebuild again what `--rebuild` already rebuilt before the
+restart.
 
 
 Workers never listen. Each dials the master, says hello, and keeps a
@@ -767,8 +769,19 @@ only `ffmpeg`, from `ffmpeg:` in `worker.yaml` or the `PATH`.
 Each attempt writes its own partial files, named for the worker and
 lease, so two attempts at one task never share a file. The worker
 heartbeats every 5 seconds. A lease with no heartbeat for 60 seconds is
-given to another worker, and a worker that can't reach the master for
-that long stops the task. When an attempt succeeds, the master renames
+given to another worker. A worker that can't reach the master keeps
+its task running for up to 10 minutes, so a restarting master doesn't
+cost it any work: when the master is back, the worker says hello again,
+listing what it's running or has finished, and the master adopts it
+for the goal that asks for that task again (matched by what the task
+does, not by lease). For its first 15 seconds a restarted master hands
+out no new work, so a resumed goal doesn't start a second copy of a
+task a worker is still reconnecting with. A running task no goal
+claims within 5 minutes is stopped, and an unclaimed finished one's
+output deleted. A worker that restarts says hello with nothing running,
+and the master requeues its old tasks at once. Before running a
+command, the master deletes partial files in its output directory that
+haven't changed for a day, left by workers that died. When an attempt succeeds, the master renames
 its partials into place; a late duplicate's output is deleted. A task
 that fails moves to another worker if there is one, and after three
 failures the error, with the end of ffmpeg's stderr, goes back to
