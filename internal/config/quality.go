@@ -1,5 +1,11 @@
 package config
 
+import (
+	"fmt"
+	"math"
+	"strconv"
+)
+
 // QualityScale is how an ffmpeg encoder's quality setting works: the
 // flag that sets it, its useful range and step, a typical value, and
 // which way is better.
@@ -12,7 +18,14 @@ type QualityScale struct {
 	// HigherIsBetter is true for encoders where a larger number means
 	// better quality, such as VideoToolbox's -q:v.
 	HigherIsBetter bool
+	// Log spaces settings by ratio rather than by Step: see
+	// EncoderQuality.Scale.
+	Log bool
 }
+
+// MinLogStep is the smallest log step: settings are rounded to four
+// significant figures, which keep steps of 0.2% distinct.
+const MinLogStep = 0.002
 
 var qualityScales = map[string]QualityScale{
 	"libx264":    {Flag: "-crf", Min: 10, Max: 40, Step: 0.1, Default: 20},
@@ -35,4 +48,66 @@ var qualityScales = map[string]QualityScale{
 func DefaultQualityScale(codec string) (QualityScale, bool) {
 	q, ok := qualityScales[codec]
 	return q, ok
+}
+
+// validateQuality checks e's quality_scale, and that cap_bitrate
+// doesn't pass flags the quality setting already does.
+func (e *Encoder) validateQuality() error {
+	if e.CapBitrate && e.QualityFlag == "-b:v" {
+		return fmt.Errorf("cap_bitrate passes -b:v, which is already the quality flag")
+	}
+	q := e.QualityScale
+	if q == nil {
+		return nil
+	}
+	if q.Scale != "" && q.Scale != "linear" && q.Scale != "log" {
+		return fmt.Errorf("quality_scale.scale must be linear or log, not %q", q.Scale)
+	}
+	s, _, ok := e.Scale()
+	switch {
+	case !ok:
+		return fmt.Errorf("quality_scale needs min < max and a positive step for %s", e.QualityFlag)
+	case s.Log && s.Min <= 0:
+		return fmt.Errorf("a log quality_scale needs a positive min")
+	case s.Log && s.Step < MinLogStep:
+		return fmt.Errorf("a log quality_scale.step must be at least %g", MinLogStep)
+	}
+	seen := map[string]bool{e.QualityFlag: true}
+	for _, l := range q.Linked {
+		switch {
+		case l.Flag == "":
+			return fmt.Errorf("quality_scale.linked needs a flag")
+		case l.Factor <= 0:
+			return fmt.Errorf("quality_scale.linked %s needs a positive factor", l.Flag)
+		case seen[l.Flag]:
+			return fmt.Errorf("quality_scale.linked %s repeats a quality flag", l.Flag)
+		case e.CapBitrate && (l.Flag == "-maxrate" || l.Flag == "-bufsize"):
+			return fmt.Errorf("quality_scale.linked %s: cap_bitrate passes it too", l.Flag)
+		}
+		seen[l.Flag] = true
+	}
+	return nil
+}
+
+// QualityArgs are the flags that give e quality q: its quality flag,
+// then each linked flag at q times its factor.
+func (e *Encoder) QualityArgs(q float64) []string {
+	args := []string{e.QualityFlag, strconv.FormatFloat(q, 'f', -1, 64)}
+	if e.QualityScale != nil {
+		for _, l := range e.QualityScale.Linked {
+			args = append(args, l.Flag, strconv.FormatFloat(math.Round(q*l.Factor), 'f', -1, 64))
+		}
+	}
+	return args
+}
+
+// QualityFlags are e's quality flag and its linked flags.
+func (e *Encoder) QualityFlags() []string {
+	flags := []string{e.QualityFlag}
+	if e.QualityScale != nil {
+		for _, l := range e.QualityScale.Linked {
+			flags = append(flags, l.Flag)
+		}
+	}
+	return flags
 }

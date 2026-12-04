@@ -809,3 +809,81 @@ renditions:
 		t.Errorf("renditions = %v, want %v", got, want)
 	}
 }
+
+// An encoder can search and render another setting than its codec's
+// usual one, such as -b:v for VBR, given its scale.
+func TestVBREncoder(t *testing.T) {
+	dir := t.TempDir()
+	write(t, filepath.Join(dir, "v"+SidecarSuffix), `
+sources: {main: v.mov}
+encoders:
+  h265:
+    codec: libx265
+    quality_flag: -b:v
+    quality: 3000000
+    cap_bitrate: false # the default h265's caps
+    quality_scale:
+      min: 1e5
+      max: 5e7
+      step: 0.05
+      scale: log
+      higher_is_better: true
+      linked: [{flag: -maxrate, factor: 2}]
+`)
+	r, err := (&Loader{}).Load(Video{Name: "v", Dir: dir})
+	if err != nil {
+		t.Fatalf("Load() = %v", err)
+	}
+	if got := r.Renditions["h265-1080"].Quality; got != 3000000 {
+		t.Errorf("h265-1080 quality = %g, want the encoder's 3000000, not libx265's CRF", got)
+	}
+	e := r.Encoders["h265"]
+	s, linked, ok := e.Scale()
+	want := QualityScale{Flag: "-b:v", Min: 1e5, Max: 5e7, Step: 0.05, HigherIsBetter: true, Log: true}
+	if !ok || s != want || len(linked) != 1 || linked[0] != (LinkedFlag{Flag: "-maxrate", Factor: 2}) {
+		t.Errorf("Scale() = %+v, %v, %v; want %+v, [-maxrate x2], true", s, linked, ok, want)
+	}
+	if got := strings.Join(e.QualityArgs(3000000), " "); got != "-b:v 3000000 -maxrate 6000000" {
+		t.Errorf("QualityArgs = %q", got)
+	}
+
+	// Without quality_scale, a setting the codec has no default for
+	// has no range, and the codec's usual one keeps its defaults.
+	if _, _, ok := (&Encoder{Codec: "libx265", QualityFlag: "-b:v"}).Scale(); ok {
+		t.Error("libx265 -b:v with no quality_scale has a range")
+	}
+	if s, _, ok := (&Encoder{Codec: "libx265", QualityFlag: "-crf", QualityScale: &EncoderQuality{Step: 1}}).Scale(); !ok || s.Min != 10 || s.Max != 40 || s.Step != 1 {
+		t.Errorf("libx265 -crf with step 1 = %+v, %v; want 10 to 40 by 1", s, ok)
+	}
+}
+
+func TestEncoderQualityErrors(t *testing.T) {
+	vbr := func(q EncoderQuality, capped bool) *Encoder {
+		return &Encoder{Codec: "hevc_qsv", QualityFlag: "-b:v", CapBitrate: capped, QualityScale: &q}
+	}
+	ok := EncoderQuality{Min: 1e5, Max: 5e7, Step: 0.05, Scale: "log"}
+	tests := []struct {
+		name string
+		e    *Encoder
+		want string // "" for no error
+	}{
+		{"valid", vbr(ok, false), ""},
+		{"no range", vbr(EncoderQuality{Step: 0.05, Scale: "log"}, false), "min < max"},
+		{"bad scale", vbr(EncoderQuality{Min: 1, Max: 2, Step: 0.1, Scale: "exp"}, false), "linear or log"},
+		{"log from zero", vbr(EncoderQuality{Min: 0, Max: 5e7, Step: 0.05, Scale: "log"}, false), "positive min"},
+		{"log step too fine", vbr(EncoderQuality{Min: 1e5, Max: 5e7, Step: 0.001, Scale: "log"}, false), "at least"},
+		{"capped -b:v", vbr(ok, true), "cap_bitrate"},
+		{"capped -b:v without a scale", &Encoder{Codec: "hevc_qsv", QualityFlag: "-b:v", CapBitrate: true}, "cap_bitrate"},
+		{"linked without factor", vbr(EncoderQuality{Min: 1e5, Max: 5e7, Step: 0.05, Scale: "log", Linked: []LinkedFlag{{Flag: "-maxrate"}}}, false), "positive factor"},
+		{"linked quality flag", vbr(EncoderQuality{Min: 1e5, Max: 5e7, Step: 0.05, Scale: "log", Linked: []LinkedFlag{{Flag: "-b:v", Factor: 1}}}, false), "repeats"},
+	}
+	for _, tt := range tests {
+		err := tt.e.validateQuality()
+		switch {
+		case tt.want == "" && err != nil:
+			t.Errorf("%s: %v", tt.name, err)
+		case tt.want != "" && (err == nil || !strings.Contains(err.Error(), tt.want)):
+			t.Errorf("%s: error %v, want one mentioning %q", tt.name, err, tt.want)
+		}
+	}
+}

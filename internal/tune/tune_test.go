@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -42,9 +43,18 @@ type fakeFFmpeg struct {
 	rng    map[string]string // encoded file -> range directory
 	// refsMade counts the lossless references written, by file name.
 	refsMade map[string]int
+	// vbrArgs are the -b:v flag and the two after it of each VBR encode.
+	vbrArgs [][]string
 }
 
 func cutoff(h uint64) float64 { return 20 + float64(h)/240 } // 480p: 22, 2160p: 29
+
+// vbrCRF is the CRF that bitrate b acts like at height h: 4 lower for
+// each doubling, and 30 at h kb/s times 2.
+func vbrCRF(b float64, h uint64) float64 { return 30 - 4*math.Log2(b/(float64(h)*2000)) }
+
+// vbrCutoff is the bitrate that reaches VMAF 95 at height h.
+func vbrCutoff(h uint64) float64 { return float64(h) * 2000 * math.Exp2((30-cutoff(h))/4) }
 
 func (f *fakeFFmpeg) Exec(_ context.Context, argv []string) (bench.Measurement, error) {
 	f.mu.Lock()
@@ -72,11 +82,21 @@ func (f *fakeFFmpeg) Exec(_ context.Context, argv []string) (bench.Measurement, 
 		return bench.Measurement{}, nil
 	}
 	out := argv[len(argv)-1]
-	if i := slices.Index(argv, "-crf"); i >= 0 {
+	i := slices.Index(argv, "-crf")
+	vbr := i < 0 && slices.Contains(argv, "-b:v")
+	if vbr {
+		i = slices.Index(argv, "-b:v")
+	}
+	if i >= 0 {
 		q, _ := strconv.ParseFloat(argv[i+1], 64)
 		vf := argv[slices.Index(argv, "-vf")+1]
 		var w, h uint64
 		fmt.Sscanf(vf[strings.Index(vf, "scale="):], "scale=%d:%d", &w, &h)
+		if vbr {
+			// A bitrate acts like the CRF vbrCRF gives it.
+			f.vbrArgs = append(f.vbrArgs, argv[i:i+6])
+			q = vbrCRF(q, h)
+		}
 		f.quality[out], f.height[out] = q, h
 		if i := slices.Index(argv, "-vf"); i >= 0 && strings.Contains(argv[i+1], "tonemap=") {
 			f.toneMapped = true
@@ -178,6 +198,60 @@ func TestTune(t *testing.T) {
 	}
 	if b := got["av1-2160"].Bitrate; b == 0 || b < got["av1-480"].Bitrate {
 		t.Errorf("bitrates 480p %d, 2160p %d", got["av1-480"].Bitrate, b)
+	}
+}
+
+// A VBR encoder's quality is its bitrate: the search steps it on its
+// log scale, with the linked flags following, and finds the lowest
+// bitrate on that scale that reaches the target. Interpolation is in
+// log bitrate.
+func TestTuneVBR(t *testing.T) {
+	qsv := config.Encoder{Codec: "hevc_qsv", QualityFlag: "-b:v", QualityScale: &config.EncoderQuality{
+		Min: 100000, Max: 50000000, Step: 0.05, Scale: "log", HigherIsBetter: new(true),
+		Linked: []config.LinkedFlag{{Flag: "-maxrate", Factor: 2}, {Flag: "-bufsize", Factor: 2}},
+	}}
+	targets := plan.Targets{
+		{Name: "qsv-480", EncoderName: "qsv", Encoder: qsv, Width: 852, Height: 480, Quality: 3000000},
+		{Name: "qsv-720", EncoderName: "qsv", Encoder: qsv, Width: 1280, Height: 720, Quality: 3000000},
+		{Name: "qsv-1080", EncoderName: "qsv", Encoder: qsv, Width: 1920, Height: 1080, Quality: 3000000},
+	}
+	f := &fakeFFmpeg{encodes: map[string]int{}, quality: map[string]float64{}, height: map[string]uint64{}}
+	tu := &Tuner{Exec: f, Prober: fakeProber{}, Threads: 1}
+	r := tuneConfig()
+	r.Renditions = nil
+	results, err := tu.Tune(context.Background(), r, source(t), probe.VideoData{Width: 1920, Height: 1080}, targets, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]Result{}
+	for _, r := range results {
+		got[r.Rendition] = r
+	}
+	for _, h := range []uint64{480, 1080} {
+		name := fmt.Sprintf("qsv-%d", h)
+		r, want := got[name], vbrCutoff(h)
+		// The next step down, about 5% lower, would fail.
+		if r.Interpolated || r.Outcome != bench.Found || r.Quality < want*0.999 || r.Quality > want*1.06 {
+			t.Errorf("%s = %+v, want found just above %.0f", name, r, want)
+		}
+	}
+	lo, hi := got["qsv-480"].Quality, got["qsv-1080"].Quality
+	f720 := math.Log2(720.0/480) / math.Log2(1080.0/480)
+	want := math.Exp2(math.Log2(lo) + f720*(math.Log2(hi)-math.Log2(lo)))
+	if r := got["qsv-720"]; !r.Interpolated || math.Abs(r.Quality-want)/want > 0.03 {
+		t.Errorf("qsv-720 = %+v, want interpolated near %.0f", r, want)
+	}
+	if len(f.vbrArgs) == 0 {
+		t.Fatal("no VBR encodes")
+	}
+	for _, a := range f.vbrArgs {
+		b, _ := strconv.ParseFloat(a[1], 64)
+		if m := strconv.FormatFloat(math.Round(2*b), 'f', -1, 64); a[2] != "-maxrate" || a[3] != m || a[4] != "-bufsize" || a[5] != m {
+			t.Errorf("VBR flags %q, want -maxrate and -bufsize at %s", a, m)
+		}
+	}
+	if q := qualityText(targets[0], 3000000); q != "b:v 3000000" {
+		t.Errorf("qualityText = %q, want b:v 3000000", q)
 	}
 }
 
@@ -315,10 +389,15 @@ func TestTuneResults(t *testing.T) {
 }
 
 func TestWithoutQuality(t *testing.T) {
-	got := withoutQuality([]string{"-c:v", "libx265", "-crf", "20", "-crf-max", "x"}, "-crf")
+	got := withoutQuality([]string{"-c:v", "libx265", "-crf", "20", "-crf-max", "x"}, []string{"-crf"})
 	want := []string{"-c:v", "libx265", "-crf", "{quality}", "-crf-max", "x"}
 	if !slices.Equal(got, want) {
 		t.Errorf("withoutQuality = %v, want %v", got, want)
+	}
+	got = withoutQuality([]string{"-c:v", "hevc_qsv", "-b:v", "3000000", "-maxrate", "6000000"}, []string{"-b:v", "-maxrate"})
+	want = []string{"-c:v", "hevc_qsv", "-b:v", "{quality}", "-maxrate", "{quality}"}
+	if !slices.Equal(got, want) {
+		t.Errorf("withoutQuality with a linked flag = %v, want %v", got, want)
 	}
 }
 

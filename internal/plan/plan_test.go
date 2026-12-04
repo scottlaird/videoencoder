@@ -149,6 +149,16 @@ func TestJob(t *testing.T) {
 			wantArgs: "-vf scale=1920:1080:flags=lanczos -c:v hevc_videotoolbox -tag:v hvc1 -g 120 -q:v 60 -an",
 		},
 		{
+			name: "VBR: the quality is the bitrate, with linked flags",
+			target: Target{
+				Name: "h265-1080", EncoderName: "qsv", Width: 1920, Height: 1080, Quality: 2500000,
+				Encoder: config.Encoder{Codec: "hevc_qsv", QualityFlag: "-b:v", QualityScale: &config.EncoderQuality{
+					Linked: []config.LinkedFlag{{Flag: "-maxrate", Factor: 2}, {Flag: "-bufsize", Factor: 1.5}},
+				}},
+			},
+			wantArgs: "-vf scale=1920:1080:flags=lanczos -c:v hevc_qsv -b:v 2500000 -maxrate 5000000 -bufsize 3750000 -an",
+		},
+		{
 			name: "keyframes every segment, with the encoder's GOP options before extra args",
 			target: Target{
 				Name: "h265-1080", EncoderName: "h265", Width: 1920, Height: 1080, Quality: 22, Segment: 4 * time.Second, GOP: 96,
