@@ -31,10 +31,17 @@
   <div class="meta" id="meta">connecting…</div>
   <h2>Workers</h2>
   <div class="scroll"><table>
-    <thead><tr><th>Worker</th><th>State</th><th>Platform</th><th>CPUs</th><th>Memory</th><th>ffmpeg</th><th>Cost</th><th>Last seen</th></tr></thead>
+    <thead><tr><th>Worker</th><th>State</th><th>Platform</th><th>CPUs</th><th>Memory</th><th>ffmpeg</th><th>Roots</th><th>Cost</th><th>Done</th><th>Failed</th><th>Last seen</th></tr></thead>
     <tbody id="workers"></tbody>
   </table></div>
   <div class="empty" id="none" hidden>No workers have connected since the master started.</div>
+  <h2>Tasks</h2>
+  <div class="meta" id="queued"></div>
+  <div class="scroll"><table>
+    <thead><tr><th>Task</th><th>Worker</th><th>Done</th><th>Elapsed</th><th>Left</th></tr></thead>
+    <tbody id="tasks"></tbody>
+  </table></div>
+  <div class="empty" id="idle" hidden>Nothing running.</div>
 </main>
 <script>
 const $ = (id) => document.getElementById(id);
@@ -50,7 +57,31 @@ function cell(text, cls) {
   if (cls) td.className = cls;
   return td;
 }
+function clock(ns) {
+  const s = Math.max(0, Math.round(ns / 1e9));
+  const pad = (n) => String(n).padStart(2, "0");
+  return s >= 3600 ? Math.floor(s / 3600) + ":" + pad(Math.floor(s / 60) % 60) + ":" + pad(s % 60)
+                   : Math.floor(s / 60) + ":" + pad(s % 60);
+}
+function renderTasks(st) {
+  const body = $("tasks");
+  body.replaceChildren();
+  const running = st.running || [];
+  $("idle").hidden = running.length > 0;
+  $("queued").textContent = st.queued + " waiting for a worker";
+  for (const t of running) {
+    const p = t.progress || {};
+    const frac = p.total > 0 ? Math.min(1, p.encoded / p.total) : 0;
+    let left = "";
+    if (frac > 0.01 && p.elapsed > 3e9) left = clock(p.elapsed * (1 - frac) / frac);
+    const tr = document.createElement("tr");
+    tr.append(cell(t.label), cell(t.worker), cell(Math.floor(frac * 100) + "%", "num"),
+      cell(clock(p.elapsed || 0), "num"), cell(left, "num"));
+    body.append(tr);
+  }
+}
 function render(st) {
+  renderTasks(st);
   const now = new Date(st.now);
   $("meta").textContent = "master " + st.version + " · updated " + now.toLocaleTimeString();
   const body = $("workers");
@@ -65,12 +96,15 @@ function render(st) {
     dot.className = "dot " + (w.connected ? "on" : "off");
     name.append(dot, w.name);
     tr.append(name,
-      cell(w.connected ? w.state : "disconnected"),
+      cell(!w.connected ? "disconnected" : w.task ? "running" : w.state),
       cell((f.os || "?") + "/" + (f.arch || "?")),
       cell(f.cpus || "", "num"),
       cell(f.memory_gb ? f.memory_gb + " GB" : "", "num"),
       cell(f.ffmpeg || "none"),
+      cell((w.roots || []).join(", ") || "none"),
       cell(String(w.cost), "num"),
+      cell(String(w.finished || 0), "num"),
+      cell(String(w.failed || 0), "num"),
       cell(ago(w.last_seen, now)));
     body.append(tr);
   }

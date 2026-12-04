@@ -55,7 +55,9 @@ func (c *testCluster) issue(id pki.Identity, dns ...string) *pki.Keypair {
 	return kp
 }
 
-func newTestCluster(t *testing.T) *testCluster {
+// newTestCluster starts a master; configure, if given, adjusts it
+// before it starts serving.
+func newTestCluster(t *testing.T, configure ...func(*Master)) *testCluster {
 	t.Helper()
 	slog.SetDefault(slog.New(slog.NewTextHandler(io.Discard, nil)))
 	c := &testCluster{t: t, dir: t.TempDir()}
@@ -69,6 +71,9 @@ func newTestCluster(t *testing.T) *testCluster {
 	server := c.issue(pki.Identity{Role: pki.RoleMaster}, "localhost")
 	c.m = New(c.ca, c.reg, server, "test")
 	c.m.poll = 200 * time.Millisecond
+	for _, f := range configure {
+		f(c.m)
+	}
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)

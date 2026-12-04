@@ -7,10 +7,12 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
 	"runtime/debug"
+	"slices"
 	"sync"
 	"text/tabwriter"
 	"time"
@@ -21,6 +23,7 @@ import (
 	"github.com/scottlaird/videoencoder/internal/cluster/master"
 	"github.com/scottlaird/videoencoder/internal/cluster/pki"
 	"github.com/scottlaird/videoencoder/internal/cluster/worker"
+	"github.com/scottlaird/videoencoder/internal/config"
 )
 
 // version is this build's VCS revision, or "dev".
@@ -83,6 +86,9 @@ func runMaster(ctx context.Context, args []string, stderr io.Writer) error {
 		return err
 	}
 	m := master.New(ca, reg, server, version())
+	if m.Paths, err = config.LoadPaths(config.DefaultGlobalPath()); err != nil {
+		return err
+	}
 
 	listen := mc.Listen
 	if listen == "" {
@@ -168,10 +174,17 @@ func runWorker(ctx context.Context, args []string, stdout, stderr io.Writer) err
 		return err
 	}
 	facts := enroll.Facts()
+	paths, err := config.LoadPaths(config.DefaultGlobalPath())
+	if err != nil {
+		return err
+	}
 	if *check {
 		w := tabwriter.NewWriter(stdout, 0, 4, 2, ' ', 0)
 		for _, k := range []string{"hostname", "os", "arch", "cpus", "memory_gb", "ffmpeg"} {
 			fmt.Fprintf(w, "%s\t%s\n", k, facts[k])
+		}
+		for _, root := range slices.Sorted(maps.Keys(paths)) {
+			fmt.Fprintf(w, "root %s\t%s\n", root, paths[root])
 		}
 		return w.Flush()
 	}
@@ -183,7 +196,15 @@ func runWorker(ctx context.Context, args []string, stdout, stderr io.Writer) err
 	if err != nil {
 		return err
 	}
-	w := &worker.Worker{Client: client, Own: own, Version: version(), Facts: facts, Cost: wc.Cost}
+	ffmpegBin := wc.FFmpeg
+	if ffmpegBin == "" {
+		ffmpegBin = "ffmpeg"
+	}
+	if len(paths) == 0 {
+		slog.Warn("This host's global config maps no logical roots (paths:), so it can't take any tasks")
+	}
+	w := &worker.Worker{Client: client, Own: own, Version: version(), Facts: facts, Cost: wc.Cost,
+		Paths: paths, Tools: map[string]string{"ffmpeg": ffmpegBin}}
 	err = w.Run(ctx)
 	if errors.Is(err, context.Canceled) {
 		return nil

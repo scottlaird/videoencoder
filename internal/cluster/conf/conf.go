@@ -67,6 +67,8 @@ type Worker struct {
 	Cost float64 `yaml:"cost"`
 	// Heartbeat is how often the worker reports while idle; default 5s.
 	Heartbeat time.Duration `yaml:"heartbeat"`
+	// FFmpeg is the ffmpeg binary tasks run; default "ffmpeg" on PATH.
+	FFmpeg string `yaml:"ffmpeg"`
 }
 
 // Client is client.yaml.
