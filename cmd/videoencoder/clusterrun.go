@@ -231,7 +231,11 @@ func runWorker(ctx context.Context, args []string, stdout, stderr io.Writer) err
 			fmt.Fprintf(w, "%s\t%s\n", k, facts[k])
 		}
 		for _, root := range slices.Sorted(maps.Keys(paths)) {
-			fmt.Fprintf(w, "root %s\t%s\n", root, paths[root])
+			note := ""
+			if !worker.Reachable(paths[root]) {
+				note = "  (missing or empty, as if not mounted: no tasks for it)"
+			}
+			fmt.Fprintf(w, "root %s\t%s%s\n", root, paths[root], note)
 		}
 		var hw []string
 		for _, e := range encoders {

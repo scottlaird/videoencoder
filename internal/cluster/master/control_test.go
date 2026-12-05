@@ -15,6 +15,7 @@ import (
 	"github.com/scottlaird/videoencoder/internal/cluster/api"
 	"github.com/scottlaird/videoencoder/internal/cluster/pki"
 	"github.com/scottlaird/videoencoder/internal/cluster/worker"
+	"github.com/scottlaird/videoencoder/internal/config"
 	"github.com/scottlaird/videoencoder/internal/ffmpeg"
 )
 
@@ -265,5 +266,25 @@ func TestRecheckReachesMaster(t *testing.T) {
 	})
 	waitFor(t, "the master to learn of QSV", func() bool {
 		return slices.Contains(c.worker("render1").Caps.Encoders, "hevc_qsv")
+	})
+}
+
+// A worker offers a root only while its directory has something in it,
+// and tells the master when a share is mounted there.
+func TestUnmountedRoot(t *testing.T) {
+	c := newTestCluster(t)
+	empty := filepath.Join(t.TempDir(), "photography")
+	os.MkdirAll(empty, 0o755)
+	var ran atomic.Int32
+	c.startWorker("render1", fakeFFmpeg(&ran), 20*time.Millisecond, func(w *worker.Worker) {
+		w.Paths = config.Paths{"photography": empty, "gone": filepath.Join(empty, "nope")}
+		w.RootsEvery = 20 * time.Millisecond
+	})
+	if roots := c.worker("render1").Roots; len(roots) != 0 {
+		t.Errorf("roots offered = %v, want none: one is empty and one is missing", roots)
+	}
+	os.WriteFile(filepath.Join(empty, "Videos"), nil, 0o644)
+	waitFor(t, "the master to hear of the mounted root", func() bool {
+		return slices.Equal(c.worker("render1").Roots, []string{"photography"})
 	})
 }
