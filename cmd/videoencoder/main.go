@@ -374,7 +374,7 @@ func prepare(ctx context.Context, r *config.Resolved, d deps) (*built, error) {
 		if err != nil {
 			return nil, err
 		}
-		if off, _ := config.ParseOffset(r.Poster.Offset); vd.Duration > 0 && off >= vd.Duration {
+		if off, _ := config.ParseOffset(r.Poster.Offset); r.Output != config.OutputFiles && vd.Duration > 0 && off >= vd.Duration {
 			return nil, fmt.Errorf("poster.offset %s is past the end of %s (%v)", r.Poster.Offset, src.Path, vd.Duration)
 		}
 		b.sources = append(b.sources, src)
@@ -384,6 +384,13 @@ func prepare(ctx context.Context, r *config.Resolved, d deps) (*built, error) {
 	b.vd = b.vds[0]
 	if err := b.addRenditions(r, "", nil); err != nil {
 		return nil, err
+	}
+	var err error
+	if r.Output == config.OutputFiles {
+		// A files output's encodes carry their own audio, and it has no
+		// posters or thumbnails.
+		b.manifest, err = state.Load(r.Outdir, r.Name)
+		return b, err
 	}
 	if b.vd.HasAudio {
 		b.audio = plan.AudioJob(first, r.Outdir)
@@ -401,7 +408,6 @@ func prepare(ctx context.Context, r *config.Resolved, d deps) (*built, error) {
 		b.thumbSrc = sdr
 		b.thumbs = plan.SeekThumbnailJob(r.Thumbnails, b.vds[sdr], b.sources[sdr], r.Outdir)
 	}
-	var err error
 	b.manifest, err = state.Load(r.Outdir, r.Name)
 	return b, err
 }
@@ -424,6 +430,7 @@ func (b *built) addRenditions(r *config.Resolved, prefix string, accepts func(st
 	b.info = map[*ffmpeg.Job]rendition{}
 	sdr, _ := toneSources(b.vds)
 	hasSDR := b.vds[sdr].Tone() != probe.HDR
+	files := map[string]string{} // file → the slot that makes it
 	for i, src := range b.sources {
 		hdr := b.vds[i].Tone() == probe.HDR
 		var js []*ffmpeg.Job
@@ -444,12 +451,24 @@ func (b *built) addRenditions(r *config.Resolved, prefix string, accepts func(st
 			if toneMap {
 				desc += " tone-mapped"
 			}
-			b.desc[j] = desc
-			b.info[j] = rendition{
+			info := rendition{
 				source: i,
 				slot:   fmt.Sprintf("%s/%s-%d", src.Label, t.EncoderName, t.Height),
 				keep:   r.Renditions[t.Name] != nil && r.Renditions[t.Name].Keep == config.KeepAll,
 			}
+			if t.File != "" {
+				// A file is its own slot: stages that make the same
+				// file compete for it.
+				info.file = t.FileFor(src.Label)
+				info.slot = info.file
+				if other, ok := files[info.file]; ok {
+					return fmt.Errorf("%s and %s would both be %s; give their renditions different file: names, say with {source} or {height}", other, j.Slot, info.file)
+				}
+				files[info.file] = j.Slot
+				desc += " as " + info.file
+			}
+			b.desc[j] = desc
+			b.info[j] = info
 			js = append(js, j)
 		}
 		b.perSource = append(b.perSource, js)
@@ -460,11 +479,13 @@ func (b *built) addRenditions(r *config.Resolved, prefix string, accepts func(st
 // rendition is what a pipeline render needs to know of a rendition
 // job: its source's index, the stream slot it fills (its source, which
 // carries the dynamic range, its encoder and its height), and whether
-// it's kept beside other encodes of the slot (keep: all).
+// it's kept beside other encodes of the slot (keep: all). In a files
+// output, the slot is the file's name.
 type rendition struct {
 	source int
 	slot   string
 	keep   bool
+	file   string // in a files output, its name in streamdir
 }
 
 // forced reports whether the --rebuild glob matches j's slot, and j
@@ -586,12 +607,15 @@ func render(ctx context.Context, r *config.Resolved, d deps, rebuild, only strin
 	if b.audio != nil {
 		steps = append(steps, "audio")
 	}
-	steps = append(steps, "posters")
+	isFiles := r.Output == config.OutputFiles
+	if !isFiles {
+		steps = append(steps, "posters")
+	}
 	if len(b.gainmaps) > 0 {
 		steps = append(steps, "gain maps")
 	}
 	if only == "" {
-		steps = append(steps, "package")
+		steps = append(steps, packageTask(r))
 		if publishing {
 			steps = append(steps, "publish")
 		}
@@ -635,12 +659,14 @@ func render(ctx context.Context, r *config.Resolved, d deps, rebuild, only strin
 			return nil
 		})
 	}
-	work = append(work, func() error {
-		if err := step(ctx, r.Name, "posters", func() error { return runPosters(ctx, d, b, rebuild) }); err != nil {
-			return fmt.Errorf("making posters: %w", err)
-		}
-		return nil
-	})
+	if !isFiles {
+		work = append(work, func() error {
+			if err := step(ctx, r.Name, "posters", func() error { return runPosters(ctx, d, b, rebuild) }); err != nil {
+				return fmt.Errorf("making posters: %w", err)
+			}
+			return nil
+		})
+	}
 	if err := d.runAll(work); err != nil {
 		return err
 	}
@@ -654,32 +680,47 @@ func render(ctx context.Context, r *config.Resolved, d deps, rebuild, only strin
 		return nil
 	}
 
-	progress.StartTask(ctx, r.Name, "package", "")
-	p := &pack.Packager{Runner: d.runner, Prober: d.prober, Segment: r.Segment()}
-	mpd, files, err := p.Package(ctx, r.Streamdir, videos, audio)
-	progress.FinishTask(ctx, r.Name, "package", "", err)
-	if err != nil {
-		return fmt.Errorf("packaging: %w", err)
-	}
-	if b.thumbs != nil {
-		thumbFiles, err := publishThumbnails(r, b)
-		if err != nil {
-			return fmt.Errorf("adding seek thumbnails: %w", err)
+	var files []string
+	var mpd string
+	if isFiles {
+		var placed []placement
+		for _, js := range b.perSource {
+			for _, j := range js {
+				placed = append(placed, placement{j, b.info[j].file})
+			}
 		}
-		files = append(files, thumbFiles...)
-	}
-	sdr, _ := toneSources(b.vds)
-	posterFiles, err := publishPosters(r.Streamdir, r.Poster.Offset, b.vds[sdr].Width, b.posters, b.gainmaps)
-	if err != nil {
-		return fmt.Errorf("publishing posters: %w", err)
-	}
-	files = append(files, posterFiles...)
-	if r.CopySources {
-		srcFiles, err := copySources(r.Streamdir, b.sources)
-		if err != nil {
+		if files, err = stepFiles(ctx, r, b.sources, placed); err != nil {
 			return err
 		}
-		files = append(files, srcFiles...)
+		mpd = r.Streamdir
+	} else {
+		progress.StartTask(ctx, r.Name, "package", "")
+		p := &pack.Packager{Runner: d.runner, Prober: d.prober, Segment: r.Segment()}
+		mpd, files, err = p.Package(ctx, r.Streamdir, videos, audio)
+		progress.FinishTask(ctx, r.Name, "package", "", err)
+		if err != nil {
+			return fmt.Errorf("packaging: %w", err)
+		}
+		if b.thumbs != nil {
+			thumbFiles, err := publishThumbnails(r, b)
+			if err != nil {
+				return fmt.Errorf("adding seek thumbnails: %w", err)
+			}
+			files = append(files, thumbFiles...)
+		}
+		sdr, _ := toneSources(b.vds)
+		posterFiles, err := publishPosters(r.Streamdir, r.Poster.Offset, b.vds[sdr].Width, b.posters, b.gainmaps)
+		if err != nil {
+			return fmt.Errorf("publishing posters: %w", err)
+		}
+		files = append(files, posterFiles...)
+		if r.CopySources {
+			srcFiles, err := copySources(r.Streamdir, b.sources)
+			if err != nil {
+				return err
+			}
+			files = append(files, srcFiles...)
+		}
 	}
 
 	// Only now that the new stream is complete, drop what it replaced.
@@ -697,7 +738,7 @@ func render(ctx context.Context, r *config.Resolved, d deps, rebuild, only strin
 	); err != nil {
 		return err
 	}
-	slog.Info("Done", "video", r.Name, "manifest", mpd)
+	slog.Info("Done", "video", r.Name, "output", mpd)
 	return nil
 }
 

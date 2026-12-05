@@ -176,7 +176,10 @@ func renderPipeline(ctx context.Context, r *config.Resolved, d deps, p *config.P
 	if base.thumbs != nil {
 		aux = append(aux, "thumbnails")
 	}
-	aux = append(aux, "posters")
+	isFiles := r.Output == config.OutputFiles
+	if !isFiles {
+		aux = append(aux, "posters")
+	}
 	if len(base.gainmaps) > 0 {
 		aux = append(aux, "gain maps")
 	}
@@ -185,7 +188,7 @@ func renderPipeline(ctx context.Context, r *config.Resolved, d deps, p *config.P
 	}
 	if o.only == "" {
 		for _, st := range stages {
-			progress.QueueTask(ctx, r.Name, "package "+st.stage.Name, "")
+			progress.QueueTask(ctx, r.Name, packageTask(r)+" "+st.stage.Name, "")
 			if publishing && st.stage.Publishes() {
 				progress.QueueTask(ctx, r.Name, "publish "+st.stage.Name, "")
 			}
@@ -209,9 +212,11 @@ func renderPipeline(ctx context.Context, r *config.Resolved, d deps, p *config.P
 				})
 			})
 		}
-		work = append(work, func() error {
-			return step(ctx, r.Name, "posters", func() error { return runPosters(ctx, d, base, o.rebuild) })
-		})
+		if !isFiles {
+			work = append(work, func() error {
+				return step(ctx, r.Name, "posters", func() error { return runPosters(ctx, d, base, o.rebuild) })
+			})
+		}
 		if err := d.runAll(work); err != nil {
 			return err
 		}
@@ -252,7 +257,7 @@ func renderPipeline(ctx context.Context, r *config.Resolved, d deps, p *config.P
 		}
 		packaging.Lock()
 		defer packaging.Unlock()
-		if err := step(ctx, r.Name, "package "+st.stage.Name, func() error { return packagePipeline(ctx, r, d, base, stages) }); err != nil {
+		if err := step(ctx, r.Name, packageTask(r)+" "+st.stage.Name, func() error { return packagePipeline(ctx, r, d, base, stages) }); err != nil {
 			return fmt.Errorf("stage %s: packaging: %w", st.stage.Name, err)
 		}
 		if publishing && st.stage.Publishes() {
@@ -385,43 +390,26 @@ func chooseEncodes(stages []*stageRun) (chosen, lost []candidate) {
 // and the outputs no stage plans any more.
 func packagePipeline(ctx context.Context, r *config.Resolved, d deps, base *built, stages []*stageRun) error {
 	chosen, lost := chooseEncodes(stages)
-	if len(chosen) == 0 {
-		return fmt.Errorf("no stage has built any rendition yet")
-	}
-	var videos []string
-	for _, c := range chosen {
-		if !slices.Contains(videos, c.j.Result()) {
-			videos = append(videos, c.j.Result())
+	var files []string
+	var mpd string
+	if r.Output == config.OutputFiles {
+		placed := make([]placement, len(chosen))
+		for i, c := range chosen {
+			placed[i] = placement{c.j, c.info.file}
 		}
-	}
-	audio := ""
-	if base.audio != nil {
-		audio = base.audio.Output
-	}
-	p := &pack.Packager{Runner: d.runner, Prober: d.prober, Segment: r.Segment()}
-	mpd, files, err := p.Package(ctx, r.Streamdir, videos, audio)
-	if err != nil {
-		return err
-	}
-	if base.thumbs != nil {
-		thumbFiles, err := publishThumbnails(r, base)
-		if err != nil {
-			return fmt.Errorf("adding seek thumbnails: %w", err)
-		}
-		files = append(files, thumbFiles...)
-	}
-	sdr, _ := toneSources(base.vds)
-	posterFiles, err := publishPosters(r.Streamdir, r.Poster.Offset, base.vds[sdr].Width, base.posters, base.gainmaps)
-	if err != nil {
-		return fmt.Errorf("publishing posters: %w", err)
-	}
-	files = append(files, posterFiles...)
-	if r.CopySources {
-		srcFiles, err := copySources(r.Streamdir, base.sources)
-		if err != nil {
+		var err error
+		if files, err = placeFiles(r, base.sources, placed); err != nil {
 			return err
 		}
-		files = append(files, srcFiles...)
+		mpd = r.Streamdir
+	} else {
+		if len(chosen) == 0 {
+			return fmt.Errorf("no stage has built any rendition yet")
+		}
+		var err error
+		if mpd, files, err = packageStream(ctx, r, d, base, chosen); err != nil {
+			return err
+		}
 	}
 
 	// An encode a stage didn't build itself, because an earlier stage
@@ -460,7 +448,7 @@ func packagePipeline(ctx context.Context, r *config.Resolved, d deps, base *buil
 	if err := errors.Join(errs...); err != nil {
 		return err
 	}
-	slog.Info("Packaged", "video", r.Name, "manifest", mpd, "encodes", len(videos))
+	slog.Info("Packaged", "video", r.Name, "to", mpd, "encodes", len(chosen))
 	return nil
 }
 
@@ -480,4 +468,46 @@ func restrictStages(base *built, stages []*stageRun, only string) error {
 		return fmt.Errorf("--only %q matches no outputs", only)
 	}
 	return nil
+}
+
+// packageStream packages a stream from the chosen encodes, with its
+// thumbnails, posters and copied sources, and returns its manifest and
+// files.
+func packageStream(ctx context.Context, r *config.Resolved, d deps, base *built, chosen []candidate) (string, []string, error) {
+	var videos []string
+	for _, c := range chosen {
+		if !slices.Contains(videos, c.j.Result()) {
+			videos = append(videos, c.j.Result())
+		}
+	}
+	audio := ""
+	if base.audio != nil {
+		audio = base.audio.Output
+	}
+	p := &pack.Packager{Runner: d.runner, Prober: d.prober, Segment: r.Segment()}
+	mpd, files, err := p.Package(ctx, r.Streamdir, videos, audio)
+	if err != nil {
+		return "", nil, err
+	}
+	if base.thumbs != nil {
+		thumbFiles, err := publishThumbnails(r, base)
+		if err != nil {
+			return "", nil, fmt.Errorf("adding seek thumbnails: %w", err)
+		}
+		files = append(files, thumbFiles...)
+	}
+	sdr, _ := toneSources(base.vds)
+	posterFiles, err := publishPosters(r.Streamdir, r.Poster.Offset, base.vds[sdr].Width, base.posters, base.gainmaps)
+	if err != nil {
+		return "", nil, fmt.Errorf("publishing posters: %w", err)
+	}
+	files = append(files, posterFiles...)
+	if r.CopySources {
+		srcFiles, err := copySources(r.Streamdir, base.sources)
+		if err != nil {
+			return "", nil, err
+		}
+		files = append(files, srcFiles...)
+	}
+	return mpd, files, nil
 }

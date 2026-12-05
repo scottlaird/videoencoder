@@ -43,6 +43,17 @@ type Target struct {
 	// Pin is the class of device its quality was tuned on, for a
 	// hardware encoder tuned on a cluster: its jobs' Pin.
 	Pin string
+	// File is the rendition's file name in a files output, with
+	// {rendition}, {source} and {height} still to fill in, or "" for a
+	// stream. Its extension is the encode's, and the encode carries
+	// the source's audio, encoded with Audio.
+	File  string
+	Audio []string
+}
+
+// FileFor is t's File for an encode of the source labeled source.
+func (t *Target) FileFor(source string) string {
+	return strings.NewReplacer("{rendition}", t.Name, "{source}", source, "{height}", strconv.FormatUint(t.Height, 10)).Replace(t.File)
 }
 
 // ForHDR returns t as it encodes an HDR source to HDR, with its HDR
@@ -69,7 +80,7 @@ func FromConfig(c *config.Config) (Targets, error) {
 		if err != nil {
 			return nil, fmt.Errorf("rendition %q: hdr: %w", name, err)
 		}
-		t = append(t, &Target{
+		tg := &Target{
 			Name:        name,
 			EncoderName: r.Encoder,
 			Encoder:     *c.Encoders[r.Encoder],
@@ -81,7 +92,18 @@ func FromConfig(c *config.Config) (Targets, error) {
 			HDRBitrate:  hdrBitrate,
 			Segment:     c.Segment(),
 			Pin:         r.TunedDevice(),
-		})
+		}
+		if c.Output == config.OutputFiles {
+			// A file isn't segmented, so it needs no keyframes at
+			// segment boundaries.
+			tg.Segment = 0
+			tg.File = r.File
+			tg.Audio = tg.Encoder.AudioArgs
+			if tg.Audio == nil {
+				tg.Audio = config.DefaultAudioArgs
+			}
+		}
+		t = append(t, tg)
 	}
 	return t, nil
 }
@@ -212,7 +234,8 @@ func newJobWithBase(src Source, base []string, outdir, slot, stem, ext string, a
 }
 
 // Job returns the ffmpeg job that encodes src to t under outdir, as
-// "<rendition>.<source label>.<key>.mp4".
+// "<rendition>.<source label>.<key>.mp4", or with File's extension for
+// a files output, whose encodes carry their audio.
 //
 // With toneMap, src is HDR and is tone-mapped to BT.709 SDR first, for
 // encoders that only make SDR (see config.Encoder.SDROnly).
@@ -234,8 +257,14 @@ func (t *Target) Job(src Source, outdir string, toneMap bool) *ffmpeg.Job {
 		args = append(args, "-b:v", fmt.Sprint(t.Bitrate), "-maxrate", burst, "-bufsize", burst)
 	}
 	args = append(args, t.Args...)
-	args = append(args, "-an")
-	j := newJob(src, outdir, src.Label+"/"+t.Name, t.Name+"."+src.Label, ".mp4", args)
+	ext := ".mp4"
+	if t.File != "" {
+		ext = filepath.Ext(t.File)
+		args = append(args, t.Audio...)
+	} else {
+		args = append(args, "-an")
+	}
+	j := newJob(src, outdir, src.Label+"/"+t.Name, t.Name+"."+src.Label, ext, args)
 	j.Pin = t.Pin
 	return j
 }

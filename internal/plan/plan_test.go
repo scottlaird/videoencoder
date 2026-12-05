@@ -433,3 +433,45 @@ func TestTargetPin(t *testing.T) {
 		t.Errorf("job Pin = %q", j.Pin)
 	}
 }
+
+// A files output's target encodes into its file's container, with
+// audio, and FromConfig leaves out segment keyframes.
+func TestFilesTarget(t *testing.T) {
+	c := &config.Config{
+		Output:          config.OutputFiles,
+		SegmentDuration: "5s",
+		Encoders: map[string]*config.Encoder{
+			"h264": {Codec: "libx264", QualityFlag: "-crf", GOPArgs: []string{"-g", "{gop}"}},
+			"pr":   {Codec: "prores_ks", QualityFlag: "-q:v", AudioArgs: []string{"-c:a", "pcm_s16le"}},
+		},
+		Renditions: map[string]*config.Rendition{
+			"hd": {Encoder: "h264", Height: 1080, Quality: 23, File: "v.{rendition}-{height}.{source}.mov"},
+			"pr": {Encoder: "pr", Height: 1080, Quality: 9, File: "v.PR.mov"},
+		},
+	}
+	targets, err := FromConfig(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	targets = targets.Filter(probe.VideoData{Width: 1920, Height: 1080, FPS: 60})
+	src := Source{Label: "main", Path: "in.mov", ID: "id1"}
+	for _, tg := range targets {
+		j := tg.Job(src, "out", false)
+		var want string
+		switch tg.Name {
+		case "hd":
+			if got := tg.FileFor("main"); got != "v.hd-1080.main.mov" {
+				t.Errorf("hd FileFor = %q", got)
+			}
+			want = "-vf scale=1920:1080:flags=lanczos -c:v libx264 -crf 23 -c:a aac -b:a 192k"
+		case "pr":
+			want = "-vf scale=1920:1080:flags=lanczos -c:v prores_ks -q:v 9 -c:a pcm_s16le"
+		}
+		if got := strings.Join(j.Args, " "); got != want {
+			t.Errorf("%s args = %q, want %q", tg.Name, got, want)
+		}
+		if filepath.Ext(j.Output) != ".mov" {
+			t.Errorf("%s output = %s, want a .mov", tg.Name, j.Output)
+		}
+	}
+}

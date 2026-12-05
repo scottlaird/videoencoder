@@ -587,6 +587,9 @@ func (tu *Tuner) search(ctx context.Context, log *slog.Logger, goal float64, t *
 		tr := *t
 		tr.Quality = q
 		tr.Encoder.CapBitrate = false
+		// A trial is judged on its video alone, in an MP4 like a
+		// stream's, whatever file a files output puts it in.
+		tr.File, tr.Audio = "", nil
 		return tr.Job(plan.Source{Label: "tune", Path: c.sample, ID: "sample"}, c.dir, toneMap)
 	}
 	for i := range clips {

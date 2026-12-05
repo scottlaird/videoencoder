@@ -9,6 +9,18 @@
 outdir: transcodes/{name}
 streamdir: stream/{name}
 
+# What the video becomes. "stream" is a ladder of renditions packaged
+# into DASH and HLS in streamdir, with posters and seek thumbnails.
+# "files" is one file per rendition in streamdir, named by the
+# rendition's file: ("{name}.{rendition}.mp4" if unset, with {source}
+# and {height} available too), with its audio muxed in by the encoder's
+# audio_args ([-c:a, aac, -b:a, 192k] if unset), and nothing else: no
+# packaging, posters or thumbnails, and no keyframes forced at segment
+# boundaries. Each file is a hard link to its encode in outdir.
+# copy_sources works for files too, and with it a files output may have
+# no renditions at all.
+output: stream
+
 # The length of the stream's segments. Players switch renditions only
 # at segment boundaries, so every rendition gets a keyframe at each
 # multiple of this, and an encoder's gop_args cap its own keyframe
