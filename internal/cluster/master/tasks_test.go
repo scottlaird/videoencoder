@@ -26,6 +26,8 @@ import (
 func (c *testCluster) media() string {
 	dir := filepath.Join(c.dir, "media")
 	os.MkdirAll(dir, 0o755)
+	// Something in it, as in a mounted tree, so workers offer it.
+	os.WriteFile(filepath.Join(dir, ".tree"), nil, 0o644)
 	c.m.Paths = config.Paths{"media": dir}
 	return dir
 }

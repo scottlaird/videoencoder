@@ -10,11 +10,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -31,9 +29,11 @@ type Worker struct {
 	Version string
 	Facts   map[string]string
 	Cost    float64
-	// Paths maps logical roots to this host's mount points; the roots
-	// it maps are the trees it gets tasks for.
-	Paths config.Paths
+	// Paths maps logical roots to this host's mount points. The roots
+	// whose directories are Reachable are the trees it gets tasks for,
+	// checked every RootsEvery (default a minute).
+	Paths      config.Paths
+	RootsEvery time.Duration
 	// Tools maps a task's tool, such as "ffmpeg", to the binary to run.
 	Tools map[string]string
 	// Caps are its encoders, devices and budget. A zero budget means
@@ -69,6 +69,7 @@ type Worker struct {
 
 	mu      sync.Mutex
 	held    map[string]*held // leases running, or reporting their result
+	offered *[]string        // the roots last offered in a hello; nil before one
 	rehello chan struct{}    // asks the session to say hello again
 	changed chan struct{}    // closed when a lease starts or ends
 
@@ -105,6 +106,7 @@ func (w *Worker) Run(ctx context.Context) error {
 	w.mu.Unlock()
 	go w.renewLoop(ctx)
 	go w.recheckLoop(ctx)
+	go w.rootsLoop(ctx)
 	defer w.waitHeld()
 	for ctx.Err() == nil {
 		err := w.session(ctx)
@@ -142,7 +144,7 @@ func (w *Worker) Run(ctx context.Context) error {
 // until something fails.
 func (w *Worker) session(ctx context.Context) error {
 	var reply api.HelloReply
-	hello := api.Hello{Version: w.Version, Facts: w.Facts, Leases: w.heldLeases(), Cost: w.Cost, Roots: slices.Sorted(maps.Keys(w.Paths)), Caps: w.caps()}
+	hello := api.Hello{Version: w.Version, Facts: w.Facts, Leases: w.heldLeases(), Cost: w.Cost, Roots: w.roots(), Caps: w.caps()}
 	if _, err := w.Client.Do(ctx, http.MethodPost, api.PathHello, hello, &reply); err != nil {
 		return err
 	}
