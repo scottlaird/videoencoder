@@ -167,3 +167,63 @@ func sameFile(t *testing.T, a, b string) bool {
 	sb, err := os.Stat(b)
 	return err == nil && os.SameFile(sa, sb)
 }
+
+// A files output is delivered by linking its files to a directory and
+// by running one of the host's commands.
+func TestFilesDelivery(t *testing.T) {
+	requireTools(t, "ffmpeg", "ffprobe")
+	dir := t.TempDir()
+	makeClip(t, filepath.Join(dir, "clip.mov"))
+	global := filepath.Join(dir, "config.yaml")
+	if err := os.WriteFile(global, []byte(`
+commands:
+  record:
+    argv: [/bin/sh, -c, 'cd {dir} && printf "%s\n" "$@" > {out}', sh, "{name}", "{files}"]
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	log := filepath.Join(dir, "delivered.txt")
+	plex := filepath.Join(dir, "plex")
+	if err := os.WriteFile(filepath.Join(dir, "clip.video.yaml"), []byte(filesVideo+`
+publish:
+  to: [plex, deck]
+  targets:
+    plex: {link: `+plex+`}
+    deck: {command: {name: record, params: {out: `+log+`}}}
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	o, err := parseArgs([]string{"--config", global, dir}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, _ := testDeps(io.Discard)
+	if err := run(context.Background(), o, d); err != nil {
+		t.Fatalf("render: %v", err)
+	}
+	out := filepath.Join(dir, "Hyperdeck")
+	for _, f := range []string{"clip.HD.mov", "clip.small.mp4"} {
+		if !sameFile(t, filepath.Join(out, f), filepath.Join(plex, f)) {
+			t.Errorf("plex/%s isn't a link to the file", f)
+		}
+	}
+	got, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "clip\n" + filepath.Join(out, "clip.HD.mov") + "\n" + filepath.Join(out, "clip.small.mp4") + "\n"
+	if string(got) != want {
+		t.Errorf("the command was given\n%s\nwant\n%s", got, want)
+	}
+
+	// Without the command, nothing is encoded.
+	os.WriteFile(global, []byte("{}\n"), 0o644)
+	d, runs := testDeps(io.Discard)
+	o.rebuild = "*"
+	if err := run(context.Background(), o, d); err == nil || !strings.Contains(err.Error(), `no command "record"`) {
+		t.Errorf("render without the command = %v", err)
+	}
+	if runs.calls["ffmpeg"] != 0 {
+		t.Errorf("ran ffmpeg %d times before finding the command missing", runs.calls["ffmpeg"])
+	}
+}

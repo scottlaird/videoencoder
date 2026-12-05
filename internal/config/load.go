@@ -60,6 +60,9 @@ type Resolved struct {
 	Merged *yaml.Node
 	// Profile is the profile applied, by WithProfile, or "".
 	Profile string
+	// Commands are the delivery commands of the global config, which
+	// publish targets name.
+	Commands Commands
 
 	// raw is the merged layers before presets are expanded, and deleted
 	// the entries they deleted, for WithProfile.
@@ -85,7 +88,14 @@ func (l *Loader) Load(v Video) (*Resolved, error) {
 	for _, s := range layers {
 		mergeInto(merged, s.node, s.label, "", deleted)
 	}
-	return finish(v, merged, deleted)
+	r, err := finish(v, merged, deleted)
+	if err != nil {
+		return nil, err
+	}
+	if r.Commands, err = LoadCommands(l.GlobalPath); err != nil {
+		return nil, err
+	}
+	return r, nil
 }
 
 // finish expands, decodes, checks and resolves merged layers.
@@ -176,7 +186,7 @@ func (l *Loader) layers(v Video) ([]source, error) {
 			return nil, err
 		}
 		if n != nil {
-			layers = append(layers, source{l.GlobalPath, withoutKey(withoutKey(n, "videos"), "paths")})
+			layers = append(layers, source{l.GlobalPath, withoutKey(withoutKey(withoutKey(n, "videos"), "paths"), "commands")})
 		}
 	}
 
@@ -192,6 +202,9 @@ func (l *Loader) layers(v Video) ([]source, error) {
 		}
 		if mappingValue(n, "paths") != nil {
 			return nil, fmt.Errorf("%s: paths: belongs in the global config, since it says where this host mounts each root", path)
+		}
+		if mappingValue(n, "commands") != nil {
+			return nil, fmt.Errorf("%s: %s", path, commandsGlobalOnly)
 		}
 		layers = append(layers, source{path, withoutKey(n, "videos")})
 		if dir == v.Dir {
@@ -215,6 +228,9 @@ func (l *Loader) layers(v Video) ([]source, error) {
 		}
 		if mappingValue(n, "paths") != nil {
 			return nil, fmt.Errorf("%s: paths: belongs in the global config, since it says where this host mounts each root", sidecar)
+		}
+		if mappingValue(n, "commands") != nil {
+			return nil, fmt.Errorf("%s: %s", sidecar, commandsGlobalOnly)
 		}
 		layers = append(layers, source{sidecar, n})
 	}
@@ -337,6 +353,10 @@ func (r *Resolved) resolvePaths() {
 			t.PerVideo = strings.Contains(t.Dir, "{name}")
 			t.Dir = abs(t.Dir)
 		}
+		if t.Link != "" {
+			t.PerVideo = strings.Contains(t.Link, "{name}")
+			t.Link = abs(t.Link)
+		}
 		if t.S3 != nil {
 			t.PerVideo = strings.Contains(t.S3.Prefix, "{name}")
 			t.S3.Prefix = strings.ReplaceAll(t.S3.Prefix, "{name}", r.Name)
@@ -346,3 +366,6 @@ func (r *Resolved) resolvePaths() {
 		}
 	}
 }
+
+// commandsGlobalOnly explains why a tree can't define commands.
+const commandsGlobalOnly = "commands: belongs in the global config: a tree's config can name a delivery command, but only the host's own config can say what it runs"

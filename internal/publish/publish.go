@@ -1,5 +1,5 @@
 // Package publish copies a finished stream to where it is served from:
-// a local directory or an S3-compatible bucket.
+// a local directory, by copying or linking, or an S3-compatible bucket.
 package publish
 
 import (
@@ -217,7 +217,12 @@ func metaFor(name string) Meta {
 }
 
 // Dir is a local directory target.
-type Dir struct{ Root string }
+// Dir is a local directory. With Link, files are hard-linked into it
+// rather than copied, where the filesystem allows.
+type Dir struct {
+	Root string
+	Link bool
+}
 
 func (d Dir) String() string { return d.Root }
 
@@ -250,9 +255,12 @@ func (d Dir) List(ctx context.Context) (map[string]Object, error) {
 	return out, err
 }
 
-// Put copies the file into place atomically.
+// Put copies or links the file into place atomically.
 func (d Dir) Put(ctx context.Context, name, localPath string, size int64, _ Meta) error {
 	dst := filepath.Join(d.Root, filepath.FromSlash(name))
+	if d.Link {
+		return LinkOrCopy(localPath, dst)
+	}
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 		return err
 	}

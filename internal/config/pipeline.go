@@ -171,6 +171,7 @@ func (r *Resolved) WithProfile(name string) (*Resolved, error) {
 		return nil, fmt.Errorf("%w (with profile %s)", err, name)
 	}
 	out.Profile = name
+	out.Commands = r.Commands
 	return out, nil
 }
 
