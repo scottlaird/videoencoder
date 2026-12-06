@@ -960,6 +960,11 @@ the local one, so the rest of videoencoder doesn't change. Each command
 becomes a task leased to one worker at a time. Paths in it are written
 by logical root (`{{root:webvideo}}/2026/...`) and mapped through each
 worker's own `paths:`, so a worker gets only tasks for trees it mounts.
+A root counts as mounted only while its directory has something in it:
+an empty directory is most likely the mount point of a share that
+isn't mounted, and writing there would fill the host's own disk.
+Workers check every minute and tell the master when a root comes or
+goes, and `worker --check` marks the roots it can't reach.
 Its inputs' sizes are checked first, so a wrong or stale mount fails
 before ffmpeg starts. A task names its tool, not a binary: workers run
 only `ffmpeg`, from `ffmpeg:` in `worker.yaml` or the `PATH`.
