@@ -148,36 +148,61 @@ func taskLines(s screen, st styles, room int) []string {
 	return out
 }
 
+// videoTasks lists v's tasks in room lines, grouped and ordered as
+// progress.Arrange does: running batches, the longest to go first, then
+// pending ones, then finished tasks. A batch takes two lines, how it's
+// doing and the encodes it makes; other tasks take one.
 func videoTasks(v progress.Video, now time.Time, st styles, room int) []string {
-	var done, running, queued []progress.Task
-	for _, t := range v.Tasks {
-		switch t.Status {
-		case progress.Running:
-			running = append(running, t)
-		case progress.Queued:
-			queued = append(queued, t)
+	type item struct {
+		g      progress.Group
+		second bool // a batch's line of names
+	}
+	var done, running, queued []item
+	for _, g := range progress.Arrange(v.Tasks) {
+		items := []item{{g: g}}
+		if g.Batch {
+			items = append(items, item{g: g, second: true})
+		}
+		switch t := g.Tasks[0]; {
+		case t.Pending():
+			queued = append(queued, items...)
+		case t.Status == progress.Running:
+			running = append(running, items...)
 		default:
-			done = append(done, t)
+			done = append(done, items...)
 		}
 	}
 	width := 12
 	for _, t := range v.Tasks {
 		width = max(width, len(t.Name))
 	}
-	line := func(t progress.Task) string {
-		name := fmt.Sprintf("%-*s", width, t.Name)
-		switch t.Status {
-		case progress.Running:
-			return st.running.Render(fmt.Sprintf("▶ %s %8s  %s", name, duration(t.Elapsed(now)), t.Detail))
-		case progress.Failed:
-			return st.failed.Render(fmt.Sprintf("✗ %s %8s  %v", name, duration(t.Elapsed(now)), t.Err))
-		case progress.Skipped:
-			return st.dim.Render(fmt.Sprintf("– %s %8s  %s", name, "", t.Detail))
-		case progress.Queued:
-			return st.dim.Render(fmt.Sprintf("· %s %8s  %s", name, "", t.Detail))
-		default:
-			return st.done.Render(fmt.Sprintf("✓ %s %8s  %s", name, duration(t.Elapsed(now)), t.Detail))
+	line := func(it item) string {
+		t := it.g.Tasks[0]
+		style, glyph := st.done, "✓"
+		switch {
+		case t.Pending():
+			style, glyph = st.dim, "·"
+		case t.Status == progress.Running:
+			style, glyph = st.running, "▶"
+		case t.Status == progress.Failed:
+			style, glyph = st.failed, "✗"
+		case t.Status == progress.Skipped:
+			style, glyph = st.dim, "–"
 		}
+		switch {
+		case it.second:
+			return style.Render("    " + it.g.Names())
+		case it.g.Batch:
+			return style.Render(glyph + " " + it.g.Heading())
+		}
+		name := fmt.Sprintf("%-*s", width, t.Name)
+		switch {
+		case t.Pending(), t.Status == progress.Skipped:
+			return style.Render(fmt.Sprintf("%s %s %8s  %s", glyph, name, "", t.Detail))
+		case t.Status == progress.Failed:
+			return style.Render(fmt.Sprintf("%s %s %8s  %v", glyph, name, duration(t.Elapsed(now)), t.Err))
+		}
+		return style.Render(fmt.Sprintf("%s %s %8s  %s", glyph, name, duration(t.Elapsed(now)), t.Detail))
 	}
 	return fit(done, running, queued, room, line,
 		func(n int) string { return st.dim.Render(fmt.Sprintf("  … %d more finished", n)) },

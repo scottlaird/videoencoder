@@ -311,12 +311,24 @@ func runStatus(ctx context.Context, args []string, stdout, stderr io.Writer) err
 	w := tabwriter.NewWriter(stdout, 0, 4, 2, ' ', 0)
 	for _, v := range st.Videos {
 		fmt.Fprintf(w, "%s\t%s\t%s\n", v.Name, v.Status, v.Error)
-		for _, t := range v.Tasks {
-			detail := t.Detail
-			if t.Error != "" {
-				detail = t.Error
+		tasks := make([]progress.Task, len(v.Tasks))
+		for i, t := range v.Tasks {
+			tasks[i] = t.Task()
+		}
+		// A batch is two lines, how it's doing and the encodes it
+		// makes; other tasks are one, in columns. Lines without tabs
+		// end tabwriter's column blocks, so the two don't mix.
+		for _, g := range progress.Arrange(tasks) {
+			if g.Batch {
+				fmt.Fprintf(w, "  %s\n    %s\n", g.Heading(), g.Names())
+				continue
 			}
-			fmt.Fprintf(w, "  %s\t%s\t%s\n", t.Name, t.Status, detail)
+			t := g.Tasks[0]
+			status, text := progress.StatusName(t.Status), t.Detail
+			if t.Err != nil {
+				text = t.Err.Error()
+			}
+			fmt.Fprintf(w, "  %s\t%s\t%s\n", t.Name, status, text)
 		}
 	}
 	return w.Flush()

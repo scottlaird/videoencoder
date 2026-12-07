@@ -75,6 +75,29 @@ type VTask struct {
 	Error   string    `json:"error,omitempty"`
 	Started time.Time `json:"started,omitzero"`
 	Ended   time.Time `json:"ended,omitzero"`
+	Batch   string    `json:"batch,omitempty"`
+	State   State     `json:"state,omitzero"`
+}
+
+// State is a progress.State on the wire.
+type State struct {
+	Text      string        `json:"text,omitempty"`
+	Waiting   bool          `json:"waiting,omitempty"`
+	Remaining time.Duration `json:"remaining,omitempty"`
+}
+
+// Task is t as a progress.Task again.
+func (t VTask) Task() progress.Task {
+	pt := progress.Task{Name: t.Name, Detail: t.Detail, Started: t.Started, Ended: t.Ended, Batch: t.Batch, State: progress.State(t.State)}
+	for s, name := range statusNames {
+		if name == t.Status {
+			pt.Status = s
+		}
+	}
+	if t.Error != "" {
+		pt.Err = errors.New(t.Error)
+	}
+	return pt
 }
 
 var statusNames = map[progress.Status]string{
@@ -88,7 +111,7 @@ func Videos(vs []progress.Video) []Video {
 	for _, v := range vs {
 		av := Video{Name: v.Name, Status: statusNames[v.Status], Error: errString(v.Err), Started: v.Started, Ended: v.Ended, Tasks: []VTask{}}
 		for _, t := range v.Tasks {
-			av.Tasks = append(av.Tasks, VTask{Name: t.Name, Status: statusNames[t.Status], Detail: t.Detail, Error: errString(t.Err), Started: t.Started, Ended: t.Ended})
+			av.Tasks = append(av.Tasks, VTask{Name: t.Name, Status: statusNames[t.Status], Detail: t.Detail, Error: errString(t.Err), Started: t.Started, Ended: t.Ended, Batch: t.Batch, State: State(t.State)})
 		}
 		out = append(out, av)
 	}
@@ -111,6 +134,8 @@ type Event struct {
 	Detail  string        `json:"detail,omitempty"`
 	Error   string        `json:"error,omitempty"`
 	Skipped bool          `json:"skipped,omitempty"`
+	Batch   string        `json:"batch,omitempty"`
+	State   State         `json:"state,omitzero"`
 	// Goal is set on the last event of a stream: the goal's final
 	// state, once it has ended.
 	Goal *Goal `json:"goal,omitempty"`
@@ -118,12 +143,12 @@ type Event struct {
 
 // EventOf converts e for the wire.
 func EventOf(e progress.Event) Event {
-	return Event{Kind: e.Kind, Time: e.Time, Video: e.Video, Task: e.Task, Detail: e.Detail, Error: errString(e.Err), Skipped: e.Skipped}
+	return Event{Kind: e.Kind, Time: e.Time, Video: e.Video, Task: e.Task, Detail: e.Detail, Error: errString(e.Err), Skipped: e.Skipped, Batch: e.Batch, State: State(e.State)}
 }
 
 // Progress is e as a progress.Event again.
 func (e Event) Progress() progress.Event {
-	pe := progress.Event{Kind: e.Kind, Time: e.Time, Video: e.Video, Task: e.Task, Detail: e.Detail, Skipped: e.Skipped}
+	pe := progress.Event{Kind: e.Kind, Time: e.Time, Video: e.Video, Task: e.Task, Detail: e.Detail, Skipped: e.Skipped, Batch: e.Batch, State: progress.State(e.State)}
 	if e.Error != "" {
 		pe.Err = errors.New(e.Error)
 	}

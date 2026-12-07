@@ -41,6 +41,22 @@ type Event struct {
 	Detail  string // the task's current state or result, for people
 	Err     error
 	Skipped bool
+	// Batch names the ffmpeg command the task is one output of, for
+	// tasks that share one; "" for a task on its own. State is how
+	// that command is doing, the same for each of its tasks.
+	Batch string
+	State State
+}
+
+// State is how a running command is doing.
+type State struct {
+	// Text says so for people: "on render1 · 42% · 1:14, about 1:41
+	// left", or "waiting for a worker".
+	Text string
+	// Waiting is true while it's queued for a cluster worker.
+	Waiting bool
+	// Remaining is about how long it has left; 0 if that's not known.
+	Remaining time.Duration
 }
 
 // Reporter receives events, possibly from several goroutines at once.
@@ -91,6 +107,24 @@ func QueueTask(ctx context.Context, video, task, detail string) {
 // StartTask reports that task began.
 func StartTask(ctx context.Context, video, task, detail string) {
 	Report(ctx, Event{Kind: TaskStarted, Video: video, Task: task, Detail: detail})
+}
+
+// QueueBatchTask reports that task, still to come, is one of the
+// outputs of the ffmpeg command batch names.
+func QueueBatchTask(ctx context.Context, video, task, batch, detail string) {
+	Report(ctx, Event{Kind: TaskQueued, Video: video, Task: task, Detail: detail, Batch: batch})
+}
+
+// StartBatchTask reports that task, one output of the command batch
+// names, began.
+func StartBatchTask(ctx context.Context, video, task, batch, detail string) {
+	Report(ctx, Event{Kind: TaskStarted, Video: video, Task: task, Detail: detail, Batch: batch})
+}
+
+// UpdateBatchTask reports how the command batch names, which task is
+// an output of, is doing, with task's own detail.
+func UpdateBatchTask(ctx context.Context, video, task, batch string, st State, detail string) {
+	Report(ctx, Event{Kind: TaskUpdated, Video: video, Task: task, Detail: detail, Batch: batch, State: st})
 }
 
 // UpdateTask reports how far a running task has got.

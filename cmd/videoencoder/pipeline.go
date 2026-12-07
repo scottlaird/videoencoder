@@ -313,23 +313,11 @@ func runStageEncodes(ctx context.Context, r *config.Resolved, d deps, st *stageR
 			continue
 		}
 		for _, sub := range d.splitBatch(ctx, batch, b.vds[i]) {
-			work = append(work, func() error {
-				details := make([]string, len(sub.Jobs))
-				for k, j := range sub.Jobs {
-					details[k] = batchDetail(j.Reason, len(sub.Jobs))
-					progress.StartTask(ctx, r.Name, j.Slot, details[k])
-				}
-				sub.Duration = b.vds[i].Duration
-				sub.Progress = encodeProgress(ctx, r.Name, b.sources[i].Label, sub.Jobs)
-				err := sub.Run(ctx, d.runner)
-				for _, j := range sub.Jobs {
-					progress.FinishTask(ctx, r.Name, j.Slot, j.Reason, err)
-				}
-				if err != nil {
-					return fmt.Errorf("encoding %q: %w", b.sources[i].Path, err)
-				}
-				return nil
-			})
+			if len(sub.Jobs) == 0 {
+				continue
+			}
+			sub.Duration = b.vds[i].Duration
+			work = append(work, encodeWork(ctx, d, r.Name, b.sources[i].Label, b.sources[i].Path, sub))
 		}
 	}
 	return d.runAll(work)
