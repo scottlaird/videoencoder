@@ -589,9 +589,6 @@ func render(ctx context.Context, r *config.Resolved, d deps, rebuild, only strin
 	for i, js := range b.perSource {
 		batch := &ffmpeg.Batch{Manifest: b.manifest}
 		batches[i] = batch
-		if i == b.thumbSrc && b.thumbs != nil {
-			js = append(slices.Clone(js), b.thumbs)
-		}
 		for _, j := range js {
 			added := true
 			if d.forced(rebuild, j) {
@@ -604,9 +601,27 @@ func render(ctx context.Context, r *config.Resolved, d deps, rebuild, only strin
 			} else {
 				progress.SkipTask(ctx, r.Name, j.Slot, "up to date")
 			}
-			if j != b.thumbs {
-				videos = append(videos, j.Output)
-			}
+			videos = append(videos, j.Output)
+		}
+	}
+	// Seek thumbnails get their own ffmpeg, though it decodes the
+	// source again: ffmpeg reports no progress until every output has
+	// written something, and the tiled thumbnails output writes nothing
+	// until a tile is full, often not until the end.
+	var thumbs *ffmpeg.Batch
+	if b.thumbs != nil {
+		thumbs = &ffmpeg.Batch{Manifest: b.manifest}
+		added := true
+		if d.forced(rebuild, b.thumbs) {
+			thumbs.Add(b.thumbs)
+		} else if added, err = thumbs.AddIfNeeded(b.thumbs); err != nil {
+			return err
+		}
+		if added {
+			progress.QueueTask(ctx, r.Name, b.thumbs.Slot, b.thumbs.Reason)
+		} else {
+			progress.SkipTask(ctx, r.Name, b.thumbs.Slot, "up to date")
+			thumbs = nil
 		}
 	}
 	steps := []string{}
@@ -651,6 +666,17 @@ func render(ctx context.Context, r *config.Resolved, d deps, rebuild, only strin
 				return nil
 			})
 		}
+	}
+	if thumbs != nil {
+		work = append(work, func() error {
+			progress.StartTask(ctx, r.Name, b.thumbs.Slot, b.thumbs.Reason)
+			err := thumbs.Run(ctx, d.runner)
+			progress.FinishTask(ctx, r.Name, b.thumbs.Slot, b.thumbs.Reason, err)
+			if err != nil {
+				return fmt.Errorf("making seek thumbnails: %w", err)
+			}
+			return nil
+		})
 	}
 	audio := ""
 	if b.audio != nil {

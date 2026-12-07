@@ -567,7 +567,10 @@ deletion only ever touches files that video made, and several videos
 can share an `outdir` or `streamdir`.
 
 Every stale rendition of a source is encoded in one ffmpeg process,
-because decoding is often a large share of the cost.
+because decoding is often a large share of the cost. Seek thumbnails
+get their own: ffmpeg reports no progress until every output has
+written something, and the thumbnails write nothing until a tile is
+full.
 
 ## Tuning quality
 
