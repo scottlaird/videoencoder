@@ -983,7 +983,10 @@ number of sessions. The master estimates what each task needs from its
 ffmpeg command: the threads and memory each output's encoder takes at
 its height, and a session per hardware-encoded output. A task bigger
 than a worker's whole budget still runs on it when it's idle, so
-nothing waits forever. In `worker.yaml`:
+nothing waits forever, but not one that needs more memory than the
+worker's budget while another worker's budget would hold it: that one
+waits for the bigger worker. Too many threads only slows a task; too
+little memory gets it killed. In `worker.yaml`:
 
 ```yaml
 threads: 24          # leave some CPU for the host

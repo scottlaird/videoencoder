@@ -180,14 +180,15 @@ func (w *workerState) usableCaps() api.Caps {
 }
 
 // eligibleLocked reports whether worker w, asking with req, may take t
-// now: it can run it, has room for it (or is idle, so a task bigger
-// than any worker still runs somewhere), and hasn't failed it before
-// unless no other connected worker can run it.
+// now: it can run it, has room for it (or is idle and has the memory
+// for it, or no worker has, so a task bigger than any worker still runs
+// somewhere), and hasn't failed it before unless no other connected
+// worker can run it.
 func (m *Master) eligibleLocked(t *task, w *workerState, req api.LeaseRequest) bool {
 	if !canRunLocked(t, w) {
 		return false
 	}
-	if !req.Idle && !t.spec.Needs.Resources.Fits(req.Free) {
+	if !t.spec.Needs.Resources.Fits(req.Free) && (!req.Idle || !m.bigEnoughLocked(t, w)) {
 		return false
 	}
 	if !t.exclude[w.Name] {
@@ -196,6 +197,26 @@ func (m *Master) eligibleLocked(t *task, w *workerState, req api.LeaseRequest) b
 	now := m.now()
 	for _, o := range m.workers {
 		if o != w && !t.exclude[o.Name] && o.available(now) && canRunLocked(t, o) {
+			return false
+		}
+	}
+	return true
+}
+
+// bigEnoughLocked reports whether idle worker w should take t, which
+// doesn't fit in what it has free: t's memory fits w's whole budget,
+// or no other worker that could run it has a bigger memory budget.
+// Threads are left out: too many only slows a task, while too little
+// memory gets it killed, or the host swapping. A task bigger than every
+// worker goes to the biggest, waiting for it if it's busy.
+func (m *Master) bigEnoughLocked(t *task, w *workerState) bool {
+	need, have := t.spec.Needs.Resources.MemoryGB, w.Caps.Budget.MemoryGB
+	if have <= 0 || need <= have {
+		return true
+	}
+	now := m.now()
+	for _, o := range m.workers {
+		if o != w && !t.exclude[o.Name] && o.available(now) && canRunLocked(t, o) && o.Caps.Budget.MemoryGB > have {
 			return false
 		}
 	}

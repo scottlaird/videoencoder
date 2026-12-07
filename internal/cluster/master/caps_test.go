@@ -165,6 +165,44 @@ func TestBigTaskRunsOnAnIdleWorker(t *testing.T) {
 	}
 }
 
+// An idle worker without the memory for a task leaves it for one that
+// has, even while that one is busy.
+func TestBigTaskWaitsForAWorkerWithTheMemory(t *testing.T) {
+	c := newTestCluster(t)
+	media := c.media()
+	small := &recorder{release: make(chan struct{})}
+	close(small.release)
+	big := &recorder{release: make(chan struct{})}
+	c.startWorker("big", big.exec, 20*time.Millisecond, withCaps(api.Caps{
+		Encoders: []string{"libsvtav1"}, Budget: api.Resources{Threads: 32, MemoryGB: 30},
+	}))
+	r := &Runner{M: c.m, Tag: "m"}
+	var wg sync.WaitGroup
+	// About 7 GB, which leaves big too little free for the 8K one.
+	first := encodeCommand(t, media, "first", "libsvtav1", "-vf", "scale=3840:2160")
+	wg.Go(func() { r.Run(context.Background(), first) })
+	waitFor(t, "the first task on big", func() bool { return big.count() == 1 })
+	c.startWorker("small", small.exec, 20*time.Millisecond, withCaps(api.Caps{
+		Encoders: []string{"libsvtav1"}, Budget: api.Resources{Threads: 32, MemoryGB: 20},
+	}))
+	waitFor(t, "small to connect", func() bool {
+		c.m.mu.Lock()
+		defer c.m.mu.Unlock()
+		_, ok := c.m.workers["small"]
+		return ok
+	})
+	// About 25 GB: more than small's whole budget.
+	eightK := encodeCommand(t, media, "8k", "libsvtav1", "-vf", "scale=7680:4320")
+	wg.Go(func() { r.Run(context.Background(), eightK) })
+	time.Sleep(5 * c.m.poll)
+	if n := small.count(); n != 0 {
+		t.Errorf("small ran %d tasks; want it to leave the 8K one for big", n)
+	}
+	close(big.release)
+	waitFor(t, "the 8K task on big", func() bool { return big.count() == 2 })
+	wg.Wait()
+}
+
 func TestDeviceSessionsLimitConcurrency(t *testing.T) {
 	c := newTestCluster(t)
 	media := c.media()
