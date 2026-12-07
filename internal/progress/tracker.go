@@ -17,6 +17,12 @@ const (
 	Skipped
 )
 
+// StatusName is s for people: "queued", "running", "done", "failed"
+// or "skipped".
+func StatusName(s Status) string {
+	return [...]string{"queued", "running", "done", "failed", "skipped"}[s]
+}
+
 // Task is one task's state.
 type Task struct {
 	Name    string
@@ -25,6 +31,16 @@ type Task struct {
 	Err     error
 	Started time.Time // zero until it starts
 	Ended   time.Time // zero until it ends
+	// Batch and State are the last event's: the command it's one output
+	// of, and how that's doing while it runs.
+	Batch string
+	State State
+}
+
+// Pending reports whether t is still to run: queued, or started but
+// waiting for a worker.
+func (t Task) Pending() bool {
+	return t.Status == Queued || t.Status == Running && t.State.Waiting
 }
 
 // Video is one video's state, and its tasks in the order they were
@@ -102,19 +118,28 @@ func (t *Tracker) Apply(e Event) {
 		task := v.task(e.Task)
 		if task.Status == Queued {
 			task.Detail = e.Detail
+			if e.Batch != "" {
+				task.Batch = e.Batch
+			}
 		}
 	case TaskStarted:
 		task := v.task(e.Task)
-		task.Status, task.Started, task.Detail = Running, e.Time, e.Detail
+		task.Status, task.Started, task.Detail, task.State = Running, e.Time, e.Detail, e.State
+		if e.Batch != "" {
+			task.Batch = e.Batch
+		}
 	case TaskUpdated:
 		task := v.task(e.Task)
-		task.Detail = e.Detail
+		task.Detail, task.State = e.Detail, e.State
+		if e.Batch != "" {
+			task.Batch = e.Batch
+		}
 		if task.Status == Queued {
 			task.Status, task.Started = Running, e.Time
 		}
 	case TaskDone:
 		task := v.task(e.Task)
-		task.Detail, task.Ended, task.Err = e.Detail, e.Time, e.Err
+		task.Detail, task.Ended, task.Err, task.State = e.Detail, e.Time, e.Err, State{}
 		switch {
 		case e.Err != nil:
 			task.Status = Failed

@@ -917,8 +917,20 @@ videoencoder cancel 20261203-175325-9af0
 videoencoder --local 2026/20261101-foo   # render here instead
 ```
 
-A goal's status says where each encode is: "waiting for a worker", or
-"on render1 · 42% · 1:14, about 1:41 left".
+A goal's status lists running encodes first, the ones with the most
+time left at the top, then those waiting for a worker or still to
+come, then finished ones. The encodes one ffmpeg makes take two lines:
+how it's doing and where, then the encodes:
+
+```
+  running on scottdesk · 36% · 20:01, about 35:35 left
+    hdr/av1-4320
+  running on render2 · 45% · 6:10, about 7:32 left
+    hdr/av1-480, hdr/av1-720, hdr/av1-2160, hdr/h265-480, hdr/h265-720
+  waiting for a worker · settings changed
+    sdr/av1-480, sdr/av1-720, sdr/h264-480
+  package       queued
+```
 
 `videoencoder tune` on a client is a goal too, and so is the tuning a
 render does first. The searches still run on the master, but each
