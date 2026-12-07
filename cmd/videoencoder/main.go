@@ -159,7 +159,11 @@ func absOrSame(p string) string {
 
 type deps struct {
 	runner ffmpeg.Runner
-	exec   bench.Executor // for measured commands: tune's encodes and scorings
+	// local, if set, runs commands that must run on this host rather
+	// than wherever runner sends them: ones that read and write its own
+	// scratch files, such as a gain map's frames. Unset, runner does.
+	local ffmpeg.Runner
+	exec  bench.Executor // for measured commands: tune's encodes and scorings
 	// chains, if set, runs tune's references and trials, on a cluster's
 	// workers; otherwise they run here, with exec.
 	chains ffmpeg.ChainRunner

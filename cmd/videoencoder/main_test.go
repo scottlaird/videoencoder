@@ -1300,3 +1300,58 @@ renditions: {h264-480: null, h264-720: null, h264-1080: null, h265-720: null, h2
 		}
 	}
 }
+
+// partialsOnly is a runner like a cluster master's: it refuses an
+// ffmpeg command that writes no partial output, which it couldn't hand
+// to a worker, and runs the rest here.
+type partialsOnly struct{ next ffmpeg.Runner }
+
+func (p partialsOnly) Run(ctx context.Context, argv []string) error {
+	if filepath.Base(argv[0]) == "ffmpeg" && !strings.Contains(strings.Join(argv, " "), ".partial-") {
+		return errors.New("an ffmpeg command with no partial outputs can't run on a worker")
+	}
+	return p.next.Run(ctx, argv)
+}
+
+// Gain-mapped posters are built with deps.local where it's set, as on
+// a master: their frames go to a scratch directory there.
+func TestGainMapsRunLocally(t *testing.T) {
+	requireTools(t, "ffmpeg", "ffprobe")
+	dir := t.TempDir()
+	makeHDRClip(t, filepath.Join(dir, "trip-hdr.mov"))
+	makeClip(t, filepath.Join(dir, "trip-sdr.mov"))
+	if err := os.WriteFile(filepath.Join(dir, "trip.video.yaml"), []byte(`
+sources: {hdr: trip-hdr.mov, sdr: trip-sdr.mov}
+poster: {offset: "0.5", widths: [160], formats: [jpg], gainmap_formats: [jpg]}
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	r, err := (&config.Loader{}).Load(config.Video{Name: "trip", Dir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	local := ffmpeg.ExecRunner{Stderr: io.Discard}
+	d := deps{runner: partialsOnly{local}, prober: probe.FFProbe{}, stdout: io.Discard}
+	b, err := prepare(context.Background(), r, d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(b.gainmaps) == 0 {
+		t.Fatal("no gain maps planned")
+	}
+	if err := os.MkdirAll(r.Outdir, 0o755); err != nil { // as a render does
+		t.Fatal(err)
+	}
+	if err := buildGainMaps(context.Background(), d, b, ""); err == nil || !strings.Contains(err.Error(), "no partial outputs") {
+		t.Fatalf("without local, buildGainMaps() = %v, want the runner's refusal", err)
+	}
+	d.local = local
+	if err := buildGainMaps(context.Background(), d, b, ""); err != nil {
+		t.Fatalf("with local, buildGainMaps() = %v", err)
+	}
+	for _, g := range b.gainmaps {
+		if _, err := os.Stat(g.Output); err != nil {
+			t.Errorf("%s: %v", g.Slot, err)
+		}
+	}
+}

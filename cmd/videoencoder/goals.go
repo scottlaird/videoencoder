@@ -56,6 +56,7 @@ func goalExec(m *master.Master, globalPath string) master.GoalExec {
 		runner := &master.Runner{M: m, Local: ffmpeg.ExecRunner{Stdout: os.Stderr, Stderr: os.Stderr}, Prober: probe.FFProbe{}}
 		d := deps{
 			runner:  runner,
+			local:   runner.Local,
 			chains:  runner,
 			classes: m.DeviceClasses,
 			exec:    bench.ExecExecutor{Stderr: os.Stderr},

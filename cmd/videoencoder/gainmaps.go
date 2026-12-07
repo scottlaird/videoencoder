@@ -58,7 +58,14 @@ func buildGainMaps(ctx context.Context, d deps, b *built, rebuild string) error 
 			reason = "forced"
 		}
 		slog.Debug("Building", "slot", g.Slot, "output", filepath.Base(g.Output), "reason", reason)
-		if err := buildGainMap(ctx, d.runner, g); err != nil {
+		// Two single frames into a scratch directory here, combined
+		// here: too little to be worth a worker, and its commands write
+		// no partial outputs a worker could hand back.
+		r := d.runner
+		if d.local != nil {
+			r = d.local
+		}
+		if err := buildGainMap(ctx, r, g); err != nil {
 			return fmt.Errorf("%s: %w", g.Slot, err)
 		}
 		if err := b.manifest.Record(g.Slot, state.Entry{
