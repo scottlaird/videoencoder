@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -94,5 +95,31 @@ func TestReleaseAfterTakeOver(t *testing.T) {
 	}
 	if _, err := os.Stat(path); err != nil {
 		t.Errorf("Release() removed the new holder's lock: %v", err)
+	}
+}
+
+// A lock a cluster goal holds names the goal, and says to cancel it
+// rather than remove the lock: its master, one process for every goal,
+// is still running.
+func TestHeldByGoal(t *testing.T) {
+	path := Path(t.TempDir(), "foo")
+	l, err := AcquireFor(path, "tune", "20261206-195410-753b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Release()
+	_, err = AcquireFor(path, "tune", "20261206-195822-7dab")
+	var held *HeldError
+	if !errors.As(err, &held) || held.Holder.Goal != "20261206-195410-753b" {
+		t.Fatalf("second AcquireFor() = %v, want held by goal 753b", err)
+	}
+	msg := err.Error()
+	for _, want := range []string{"locked by goal 20261206-195410-753b (tune on ", "videoencoder cancel 20261206-195410-753b"} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("error %q lacks %q", msg, want)
+		}
+	}
+	if strings.Contains(msg, "remove it") {
+		t.Errorf("error %q says to remove a live goal's lock", msg)
 	}
 }
