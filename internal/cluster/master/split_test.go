@@ -110,3 +110,43 @@ func TestSplitWaitsForWorkers(t *testing.T) {
 		t.Errorf("Split() = %v, want one batch per worker", got)
 	}
 }
+
+// With workers of different sizes, a ladder is split so each batch can
+// go to a different worker: the biggest batch to the worker with the
+// most memory, and so on down, rather than every batch sized for the
+// biggest and the small workers left out. These are rainier3's numbers:
+// the cluster's budgets and what the master had learned of memory.
+func TestSplitFitsEachWorker(t *testing.T) {
+	learned := map[string]float64{
+		"libsvtav1@480": 1.55, "libsvtav1@720": 1.72, "libsvtav1@1080": 3.99, "libsvtav1@1440": 8.5,
+		"libsvtav1@2160": 19.68, "libsvtav1@3240": 39.58, "libsvtav1@4320": 42.56,
+		"libx265@480": 1.4, "libx265@720": 1.83, "libx265@1080": 2.53, "libx265@1440": 3.61, "libx265@2160": 7.58,
+	}
+	mem := func(e string, h int) float64 { return max(memoryFor(e, h), learned[memKey(e, h)]) }
+	budgets := []float64{432.48, 52.4, 24.56, 24.48}
+	var ws []splitWorker
+	for _, b := range budgets {
+		ws = append(ws, splitWorker{caps: api.Caps{Encoders: []string{"libsvtav1", "libx265"}, Budget: api.Resources{Threads: 32, MemoryGB: b}}})
+	}
+	s := Stage{Width: 7680, Height: 4320, Frames: 10 * 60 * 30,
+		Outputs: append(ladder("libsvtav1", 480, 720, 1080, 1440, 2160, 3240, 4320), ladder("libx265", 480, 720, 1080, 1440, 2160)...)}
+	got := splitStage(s, ws, mem)
+	if len(got) != len(budgets) {
+		t.Fatalf("splitStage() = %v, want %d batches", got, len(budgets))
+	}
+	var need []float64
+	for _, b := range got {
+		gb := 1.0 // decoding
+		for _, i := range b {
+			o := outputOf(s.Outputs[i])
+			gb += mem(o.video, o.height)
+		}
+		need = append(need, gb)
+	}
+	slices.SortFunc(need, func(a, b float64) int { return int(b*100) - int(a*100) })
+	for i, gb := range need {
+		if gb > budgets[i] {
+			t.Errorf("batches need %.1f GB, largest first; number %d doesn't fit worker number %d by memory (%.1f GB): %v", need, i+1, i+1, budgets[i], got)
+		}
+	}
+}

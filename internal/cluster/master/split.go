@@ -220,21 +220,38 @@ func splitItems(s Stage, src source, mem func(string, int) float64) []splitItem 
 // decode seconds of work: each goes onto the least loaded batch that
 // some worker in caps could run with it added (any batch, if caps is
 // nil), or onto a new batch if none could.
+//
+// With caps, batch i also has a memory limit: the i'th largest memory
+// budget in caps. So the batches can go to k different workers, the
+// smallest included, rather than all being sized for the biggest. An
+// item goes onto the least loaded batch it fits within the limit of,
+// or, if it fits none, the least loaded one it can run on at all.
 func lpt(items []splitItem, k int, decode float64, caps []api.Caps) [][]splitItem {
 	sorted := slices.Clone(items)
 	slices.SortStableFunc(sorted, func(a, b splitItem) int { return cmp.Compare(b.seconds, a.seconds) })
 	batches := make([][]splitItem, k)
 	load := make([]float64, k)
 	needs := make([]api.Needs, k)
+	limit := memoryLimits(caps, k)
+	for i := range load {
+		load[i] = decode
+	}
 	for _, it := range sorted {
-		best := -1
+		best, bestFit := -1, -1
 		for i := range batches {
-			if caps != nil && !slices.ContainsFunc(caps, func(c api.Caps) bool { return canRunCaps(combine(needs[i], it.needs), c) }) {
+			n := combine(needs[i], it.needs)
+			if caps != nil && !slices.ContainsFunc(caps, func(c api.Caps) bool { return canRunCaps(n, c) }) {
 				continue
 			}
 			if best < 0 || load[i] < load[best] {
 				best = i
 			}
+			if i < len(limit) && 1+n.Resources.MemoryGB <= limit[i] && (bestFit < 0 || load[i] < load[bestFit]) {
+				bestFit = i
+			}
+		}
+		if bestFit >= 0 {
+			best = bestFit
 		}
 		if best < 0 {
 			batches = append(batches, nil)
@@ -247,6 +264,33 @@ func lpt(items []splitItem, k int, decode float64, caps []api.Caps) [][]splitIte
 		needs[best] = combine(needs[best], it.needs)
 	}
 	return slices.DeleteFunc(batches, func(b []splitItem) bool { return len(b) == 0 })
+}
+
+// memoryLimits are the memory limits of k batches for workers with
+// caps: the k largest budgets, largest first, with no limit (+Inf) for
+// a worker that reports none, and beyond the workers there are. With
+// no caps there are none.
+func memoryLimits(caps []api.Caps, k int) []float64 {
+	if len(caps) == 0 {
+		return nil
+	}
+	var budgets []float64
+	for _, c := range caps {
+		b := c.Budget.MemoryGB
+		if b <= 0 {
+			b = math.Inf(1)
+		}
+		budgets = append(budgets, b)
+	}
+	slices.SortFunc(budgets, func(a, b float64) int { return cmp.Compare(b, a) })
+	limits := make([]float64, k)
+	for i := range limits {
+		limits[i] = math.Inf(1)
+		if i < len(budgets) {
+			limits[i] = budgets[i]
+		}
+	}
+	return limits
 }
 
 // fitsSomeWorker reports whether some worker has the memory for batch
