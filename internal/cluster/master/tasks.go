@@ -114,6 +114,7 @@ func (m *Master) RunTaskResult(ctx context.Context, label string, spec api.Task,
 		return r, nil
 	}
 	if t.lease == nil {
+		t.report(api.Heartbeat{})
 		i := len(m.queue)
 		for i > 0 && m.queue[i-1].priority < t.priority {
 			i--
@@ -329,6 +330,7 @@ func (m *Master) nextLocked(w *workerState, req api.LeaseRequest) *api.Lease {
 	t.lease = ls
 	m.leases[id] = ls
 	slog.Info("Leased a task", "task", t.label, "worker", w.Name, "lease", id)
+	t.report(api.Heartbeat{Worker: w.Name})
 	return &api.Lease{ID: id, Key: t.key, Label: t.label, Task: spec}
 }
 
@@ -341,12 +343,23 @@ func newLeaseID() string {
 // requeueLocked puts t back at the front of its priority's tasks.
 func (m *Master) requeueLocked(t *task) {
 	t.lease = nil
+	t.report(api.Heartbeat{})
 	i := slices.IndexFunc(m.queue, func(q *task) bool { return q.priority <= t.priority })
 	if i < 0 {
 		i = len(m.queue)
 	}
 	m.queue = slices.Insert(m.queue, i, t)
 	m.kickLocked()
+}
+
+// report passes hb to t's progress function, if it has one: the master
+// calls it, with its lock held, when t is leased (hb names the worker)
+// and when it goes back on the queue (hb is empty). A progress function
+// mustn't call into the master.
+func (t *task) report(hb api.Heartbeat) {
+	if t.progress != nil {
+		t.progress(hb)
+	}
 }
 
 // finishLocked delivers t's result.
@@ -378,6 +391,7 @@ func (m *Master) heartbeat(w http.ResponseWriter, r *http.Request, id pki.Identi
 		m.mu.Unlock()
 		return e
 	}
+	hb.Worker = ls.worker
 	action := api.HeartbeatOK
 	var progress func(api.Heartbeat)
 	switch {

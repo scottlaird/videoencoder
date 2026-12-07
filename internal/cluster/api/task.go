@@ -140,6 +140,10 @@ type Heartbeat struct {
 	Encoded time.Duration `json:"encoded"`
 	Total   time.Duration `json:"total"`
 	Elapsed time.Duration `json:"elapsed"`
+	// Worker is the worker running the task, which the master fills
+	// in for whoever is following it; "" means it's waiting for one.
+	// Workers leave it empty.
+	Worker string `json:"worker,omitempty"`
 }
 
 // Heartbeat answers.

@@ -63,7 +63,7 @@ func (r *Runner) RunProgress(ctx context.Context, argv []string, total time.Dura
 	var hb func(api.Heartbeat)
 	if progress != nil {
 		hb = func(h api.Heartbeat) {
-			progress(ffmpeg.Progress{Encoded: h.Encoded, Total: h.Total, Elapsed: h.Elapsed})
+			progress(ffmpeg.Progress{Encoded: h.Encoded, Total: h.Total, Elapsed: h.Elapsed, Worker: h.Worker, Waiting: h.Worker == ""})
 		}
 	}
 	attempt, err := r.M.RunTask(ctx, label(outs), spec, hb)

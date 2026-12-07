@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -142,7 +143,10 @@ func TestRunnerRunsOnWorker(t *testing.T) {
 		t.Errorf("attempt partials left behind: %v", left)
 	}
 	mu.Lock()
-	if len(reports) == 0 || reports[0].Total != 10*time.Second || reports[0].Encoded != 5*time.Second {
+	// Waiting for a worker, then on render1, then ffmpeg's report.
+	i := slices.IndexFunc(reports, func(p ffmpeg.Progress) bool { return p.Encoded > 0 })
+	if len(reports) < 3 || !reports[0].Waiting || reports[1].Worker != "render1" || reports[1].Waiting || i < 0 ||
+		reports[i].Total != 10*time.Second || reports[i].Encoded != 5*time.Second || reports[i].Worker != "render1" {
 		t.Errorf("progress = %+v", reports)
 	}
 	mu.Unlock()

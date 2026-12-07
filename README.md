@@ -917,6 +917,9 @@ videoencoder cancel 20261203-175325-9af0
 videoencoder --local 2026/20261101-foo   # render here instead
 ```
 
+A goal's status says where each encode is: "waiting for a worker", or
+"on render1 · 42% · 1:14, about 1:41 left".
+
 `videoencoder tune` on a client is a goal too, and so is the tuning a
 render does first. The searches still run on the master, but each
 lossless reference is a task, and each trial's encode and scoring run
