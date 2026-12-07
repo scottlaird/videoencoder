@@ -197,6 +197,43 @@ func TestSlowWorkerTakesTaskWhenFastIsBusy(t *testing.T) {
 	wg.Wait()
 }
 
+// With a fast worker busy, two queued tasks that would each be held
+// for it don't both wait: it can take only one when it's free, so the
+// slow worker takes the other.
+func TestOneTaskHeldPerBusyWorker(t *testing.T) {
+	c := newTestCluster(t)
+	media := c.media()
+	fast := &recorder{release: make(chan struct{})}
+	slow := &recorder{release: make(chan struct{})}
+	close(slow.release)
+	// fast can run only one task at a time.
+	c.startWorker("fast", fast.exec, 20*time.Millisecond, withCaps(api.Caps{Encoders: []string{"libx264"}, Budget: api.Resources{Threads: 8, MemoryGB: 16}}))
+	c.startWorker("slow", slow.exec, 20*time.Millisecond, withCaps(api.Caps{Encoders: []string{"libx264"}}))
+	c.learnSpeeds(map[string]map[string]float64{"slow": {"x264": 1, "decode": 1}, "fast": {"x264": 4, "decode": 4}})
+	r := &Runner{M: c.m, Tag: "m", Prober: fakeProber{}}
+	var wg sync.WaitGroup
+	first := encodeCommand(t, media, "first", "libx264", "-vf", "scale=-2:1080")
+	wg.Go(func() { r.Run(context.Background(), first) })
+	waitFor(t, "the first task to start on fast", func() bool { return fast.count() == 1 })
+	// Each is as big as fast's: 1.25 x (1/4 + 1/4) of it is still less
+	// than the whole of it that slow would take, so each alone would be
+	// held for fast.
+	for _, name := range []string{"second", "third"} {
+		argv := encodeCommand(t, media, name, "libx264", "-vf", "scale=-2:1080")
+		wg.Go(func() { r.Run(context.Background(), argv) })
+	}
+	waitFor(t, "slow to take one", func() bool { return slow.count() == 1 })
+	time.Sleep(5 * c.m.poll)
+	if n := slow.count(); n != 1 {
+		t.Errorf("slow ran %d tasks, want 1: the other waits for fast", n)
+	}
+	close(fast.release)
+	wg.Wait()
+	if n := fast.count(); n != 2 {
+		t.Errorf("fast ran %d tasks, want 2", n)
+	}
+}
+
 // A worker's report of its task's peak memory raises the estimate for
 // that encoder and height.
 func TestMemoryLearnedFromPeakRSS(t *testing.T) {

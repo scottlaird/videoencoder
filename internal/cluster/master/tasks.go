@@ -240,12 +240,15 @@ func fitsFree(need, free, budget api.Resources) bool {
 // leaves it for the better one.
 const holdWithin = 1.25
 
-// preferredLocked reports whether w should take t now rather than
-// leave it for another worker that would finish it sooner. Each
-// worker's estimate is when it would be free for t, plus how long t
-// takes it at its learned speed, times its cost. Tasks of unknown work
-// go to whoever asks.
-func (m *Master) preferredLocked(t *task, w *workerState) bool {
+// preferredLocked reports whether w should take t, the i'th queued
+// task, now rather than leave it for another worker that would finish
+// it sooner. Each worker's estimate is when it would be free for t,
+// plus how long t takes it at its learned speed, times its cost. A busy
+// worker is passed over when an earlier queued task could run on it:
+// it would take that one first, so t isn't held for it, and several
+// tasks don't all wait on one worker. Tasks of unknown work go to
+// whoever asks.
+func (m *Master) preferredLocked(t *task, i int, w *workerState) bool {
 	if len(t.spec.Work) == 0 {
 		return true
 	}
@@ -255,7 +258,11 @@ func (m *Master) preferredLocked(t *task, w *workerState) bool {
 		if o == w || t.exclude[o.Name] || !o.available(now) || !canRunLocked(t, o) {
 			continue
 		}
-		theirs := m.freeInLocked(o, t, now) + m.secondsLocked(o, t.spec.Work)*o.Cost
+		freeIn := m.freeInLocked(o, t, now)
+		if freeIn > 0 && slices.ContainsFunc(m.queue[:i], func(e *task) bool { return !e.exclude[o.Name] && canRunLocked(e, o) }) {
+			continue
+		}
+		theirs := freeIn + m.secondsLocked(o, t.spec.Work)*o.Cost
 		if mine > holdWithin*theirs {
 			return false
 		}
@@ -296,7 +303,13 @@ func (m *Master) nextLocked(w *workerState, req api.LeaseRequest) *api.Lease {
 	if w.paused || w.draining {
 		return nil
 	}
-	i := slices.IndexFunc(m.queue, func(t *task) bool { return m.eligibleLocked(t, w, req) && m.preferredLocked(t, w) })
+	i := -1
+	for j, t := range m.queue {
+		if m.eligibleLocked(t, w, req) && m.preferredLocked(t, j, w) {
+			i = j
+			break
+		}
+	}
 	if i < 0 {
 		return nil
 	}
