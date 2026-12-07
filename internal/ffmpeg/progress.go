@@ -20,6 +20,10 @@ type Progress struct {
 	Encoded, Total time.Duration
 	// Elapsed is the command's wall time so far.
 	Elapsed time.Duration
+	// Worker is the cluster worker running the command, "" if it runs
+	// here. Waiting is true while it's queued for a worker.
+	Worker  string
+	Waiting bool
 }
 
 // Fraction is the share of the input encoded, from 0 to 1, or 0 if
@@ -43,11 +47,22 @@ func (p Progress) Remaining() (d time.Duration, ok bool) {
 }
 
 // String says how far the command has got, for people: "15% · 2:00,
-// about 12:30 left".
+// about 12:30 left", after "on render1 · " if a worker runs it, or
+// "waiting for a worker" while it's queued for one. A worker's command
+// that hasn't reported yet is just "on render1".
 func (p Progress) String() string {
+	if p.Waiting {
+		return "waiting for a worker"
+	}
+	if p.Worker != "" && p.Elapsed == 0 && p.Encoded == 0 {
+		return "on " + p.Worker
+	}
 	s := fmt.Sprintf("%d%% · %s", int(p.Fraction()*100), clock(p.Elapsed))
 	if left, ok := p.Remaining(); ok {
 		s += ", about " + clock(left) + " left"
+	}
+	if p.Worker != "" {
+		s = "on " + p.Worker + " · " + s
 	}
 	return s
 }

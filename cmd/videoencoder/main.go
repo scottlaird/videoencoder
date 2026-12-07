@@ -670,6 +670,12 @@ func render(ctx context.Context, r *config.Resolved, d deps, rebuild, only strin
 	if thumbs != nil {
 		work = append(work, func() error {
 			progress.StartTask(ctx, r.Name, b.thumbs.Slot, b.thumbs.Reason)
+			// ffmpeg reports nothing until a tile is done, but on a
+			// cluster this says which worker has it.
+			thumbs.Duration = b.vds[b.thumbSrc].Duration
+			thumbs.Progress = func(p ffmpeg.Progress) {
+				progress.UpdateTask(ctx, r.Name, b.thumbs.Slot, p.String()+" · "+b.thumbs.Reason)
+			}
 			err := thumbs.Run(ctx, d.runner)
 			progress.FinishTask(ctx, r.Name, b.thumbs.Slot, b.thumbs.Reason, err)
 			if err != nil {

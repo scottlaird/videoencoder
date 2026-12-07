@@ -104,7 +104,7 @@ func (r *Runner) RunChain(ctx context.Context, c *ffmpeg.Chain) ([]int64, error)
 	var hb func(api.Heartbeat)
 	if c.Progress != nil {
 		hb = func(h api.Heartbeat) {
-			c.Progress(h.Step, ffmpeg.Progress{Encoded: h.Encoded, Total: h.Total, Elapsed: h.Elapsed})
+			c.Progress(h.Step, ffmpeg.Progress{Encoded: h.Encoded, Total: h.Total, Elapsed: h.Elapsed, Worker: h.Worker, Waiting: h.Worker == ""})
 		}
 	}
 	res, err := r.M.RunTaskResult(ctx, c.Label, spec, hb)

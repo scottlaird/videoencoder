@@ -59,6 +59,9 @@ func TestProgressString(t *testing.T) {
 		{Progress{Encoded: 3 * time.Second, Total: 20 * time.Second, Elapsed: 2 * time.Minute}, "15% · 2:00, about 11:20 left"},
 		{Progress{Encoded: 0, Total: 20 * time.Second, Elapsed: time.Second}, "0% · 0:01"},
 		{Progress{Encoded: time.Second, Total: 30 * time.Second, Elapsed: 5 * time.Minute}, "3% · 5:00, about 2:25:00 left"},
+		{Progress{Encoded: 3 * time.Second, Total: 20 * time.Second, Elapsed: 2 * time.Minute, Worker: "render1"}, "on render1 · 15% · 2:00, about 11:20 left"},
+		{Progress{Worker: "render1"}, "on render1"},
+		{Progress{Waiting: true}, "waiting for a worker"},
 	} {
 		if got := tc.p.String(); got != tc.want {
 			t.Errorf("%+v.String() = %q, want %q", tc.p, got, tc.want)
