@@ -49,7 +49,7 @@ func TestDirLink(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(src, "v.HD.mov"), []byte("video"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Sync(t.Context(), src, []string{"v.HD.mov"}, Dir{Root: dst, Link: true}, false); err != nil {
+	if _, err := Sync(t.Context(), src, []string{"v.HD.mov"}, Dir{Root: dst, Link: true}, false, nil); err != nil {
 		t.Fatal(err)
 	}
 	a, _ := os.Stat(filepath.Join(src, "v.HD.mov"))

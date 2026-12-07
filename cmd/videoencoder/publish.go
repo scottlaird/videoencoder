@@ -16,8 +16,11 @@ import (
 )
 
 // publishVideo copies r's stream, as recorded by its last render, to
-// each publish.to target, and summarizes what it copied.
-func publishVideo(ctx context.Context, r *config.Resolved, prune bool) (string, error) {
+// each publish.to target, and summarizes what it copied. update, if it
+// isn't nil, hears how far the copying has got, about once a second:
+// "1.2 GB of 4.8 GB · 112 MB/s · 3 of 20 files", after the target's
+// name when there's more than one.
+func publishVideo(ctx context.Context, r *config.Resolved, prune bool, update func(string)) (string, error) {
 	if len(r.Publish.To) == 0 {
 		return "", nil
 	}
@@ -51,13 +54,33 @@ func publishVideo(ctx context.Context, r *config.Resolved, prune bool) (string, 
 		if err != nil {
 			return "", fmt.Errorf("publish target %q: %w", name, err)
 		}
-		rep, err := publish.Sync(ctx, r.Streamdir, m.Stream, target, prune)
+		var progress func(publish.Transfer)
+		if update != nil {
+			progress = func(tr publish.Transfer) {
+				if len(r.Publish.To) > 1 {
+					update(name + ": " + tr.String())
+				} else {
+					update(tr.String())
+				}
+			}
+		}
+		rep, err := publish.Sync(ctx, r.Streamdir, m.Stream, target, prune, progress)
 		if err != nil {
 			return "", err
 		}
+		tr := rep.Transfer
 		slog.Info("Published", "video", r.Name, "target", target.String(),
-			"uploaded", len(rep.Uploaded), "unchanged", len(rep.Skipped), "deleted", len(rep.Deleted))
-		summary = append(summary, fmt.Sprintf("%s: %d uploaded, %d unchanged", name, len(rep.Uploaded), len(rep.Skipped)))
+			"uploaded", len(rep.Uploaded), "unchanged", len(rep.Skipped), "deleted", len(rep.Deleted),
+			"bytes", tr.Copied, "elapsed", tr.Elapsed.Round(time.Millisecond))
+		copied := ""
+		if tr.Copied > 0 {
+			copied = " (" + publish.Bytes(tr.Copied)
+			if rate := tr.Rate(); rate > 0 {
+				copied += " at " + publish.Bytes(int64(rate)) + "/s"
+			}
+			copied += ")"
+		}
+		summary = append(summary, fmt.Sprintf("%s: %d uploaded%s, %d unchanged", name, len(rep.Uploaded), copied, len(rep.Skipped)))
 	}
 	return strings.Join(summary, "; "), nil
 }
