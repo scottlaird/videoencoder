@@ -91,13 +91,26 @@ func (s *S3) List(ctx context.Context) (map[string]Object, error) {
 	return out, nil
 }
 
-func (s *S3) Put(ctx context.Context, name, localPath string, size int64, meta Meta) error {
-	_, err := s.client.FPutObject(ctx, s.cfg.Bucket, s.cfg.Prefix+name, localPath, minio.PutObjectOptions{
+func (s *S3) Put(ctx context.Context, name, localPath string, size int64, meta Meta, copied func(int64)) error {
+	opts := minio.PutObjectOptions{
 		ContentType:  meta.ContentType,
 		CacheControl: meta.CacheControl,
 		PartSize:     64 << 20,
-	})
+	}
+	if copied != nil {
+		opts.Progress = progressReader(copied)
+	}
+	_, err := s.client.FPutObject(ctx, s.cfg.Bucket, s.cfg.Prefix+name, localPath, opts)
 	return err
+}
+
+// progressReader is a minio Progress: minio reads from it as many bytes
+// as it has uploaded, so each read's length is a count of bytes copied.
+type progressReader func(int64)
+
+func (p progressReader) Read(b []byte) (int, error) {
+	p(int64(len(b)))
+	return len(b), nil
 }
 
 func (s *S3) Delete(ctx context.Context, name string) error {

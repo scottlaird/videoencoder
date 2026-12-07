@@ -329,7 +329,7 @@ func publishTask(ctx context.Context, r *config.Resolved, prune bool, task strin
 		return nil
 	}
 	progress.StartTask(ctx, r.Name, task, strings.Join(r.Publish.To, ", "))
-	detail, err := publishVideo(ctx, r, prune)
+	detail, err := publishVideo(ctx, r, prune, func(s string) { progress.UpdateTask(ctx, r.Name, task, s) })
 	progress.FinishTask(ctx, r.Name, task, detail, err)
 	return err
 }

@@ -16,6 +16,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
+	"time"
 )
 
 // Object is what a target knows about one stored file.
@@ -30,7 +32,10 @@ type Object struct {
 // slash-separated and relative to the target's root.
 type Target interface {
 	List(ctx context.Context) (map[string]Object, error)
-	Put(ctx context.Context, name, localPath string, size int64, meta Meta) error
+	// Put stores the file at localPath as name, calling copied, if it
+	// isn't nil, with each count of bytes as they're copied, possibly
+	// from several goroutines at once.
+	Put(ctx context.Context, name, localPath string, size int64, meta Meta, copied func(int64)) error
 	Delete(ctx context.Context, name string) error
 	String() string
 }
@@ -53,16 +58,61 @@ const smallFile = 16 << 20
 // never sees one that points at a missing object.
 var manifests = []string{"dash.mpd", "hls.m3u8", "poster.json"}
 
-// Report says what Sync did.
+// Report says what Sync did, and Transfer how much it copied, how fast.
 type Report struct {
 	Uploaded, Skipped, Deleted []string
+	Transfer                   Transfer
 }
+
+// Transfer is how far a Sync has got copying the files that need it.
+type Transfer struct {
+	Bytes, Copied    int64 // to copy in all, and copied so far
+	Files, FilesDone int
+	Elapsed          time.Duration
+}
+
+// Rate is the bytes per second copied so far, or 0 until a second has
+// passed.
+func (t Transfer) Rate() float64 {
+	if t.Elapsed < time.Second {
+		return 0
+	}
+	return float64(t.Copied) / t.Elapsed.Seconds()
+}
+
+// String says how far it's got, for people: "1.2 GB of 4.8 GB · 112
+// MB/s · 3 of 20 files".
+func (t Transfer) String() string {
+	s := Bytes(t.Copied) + " of " + Bytes(t.Bytes)
+	if r := t.Rate(); r > 0 {
+		s += " · " + Bytes(int64(r)) + "/s"
+	}
+	return s + fmt.Sprintf(" · %d of %d files", t.FilesDone, t.Files)
+}
+
+// Bytes writes n in decimal units: "512 B", "1.2 GB".
+func Bytes(n int64) string {
+	const units = "kMGTP"
+	if n < 1000 {
+		return fmt.Sprintf("%d B", n)
+	}
+	f, i := float64(n)/1000, 0
+	for f >= 1000 && i < len(units)-1 {
+		f, i = f/1000, i+1
+	}
+	return fmt.Sprintf("%.1f %cB", f, units[i])
+}
+
+// reportEvery is how often Sync reports its progress while copying.
+const reportEvery = time.Second
 
 // Sync makes t hold the files named in files (relative to dir;
 // directories are expanded). It uploads what is missing or different,
 // manifests last. With prune, it then deletes everything else under the
-// target's root.
-func Sync(ctx context.Context, dir string, files []string, t Target, prune bool) (Report, error) {
+// target's root. progress, if it isn't nil, hears how far the copying
+// has got: once it knows what needs copying, about every reportEvery
+// while it copies, and when it's done.
+func Sync(ctx context.Context, dir string, files []string, t Target, prune bool, progress func(Transfer)) (Report, error) {
 	var r Report
 	local, err := expand(dir, files)
 	if err != nil {
@@ -76,6 +126,11 @@ func Sync(ctx context.Context, dir string, files []string, t Target, prune bool)
 	slices.SortStableFunc(local, func(a, b string) int {
 		return boolCmp(isManifest(a), isManifest(b))
 	})
+	type upload struct {
+		name, path string
+		size       int64
+	}
+	var uploads []upload
 	for _, name := range local {
 		p := filepath.Join(dir, filepath.FromSlash(name))
 		st, err := os.Stat(p)
@@ -90,12 +145,46 @@ func Sync(ctx context.Context, dir string, files []string, t Target, prune bool)
 			r.Skipped = append(r.Skipped, name)
 			continue
 		}
-		slog.Info("Uploading", "target", t.String(), "name", name, "bytes", st.Size())
-		if err := t.Put(ctx, name, p, st.Size(), metaFor(name)); err != nil {
-			return r, fmt.Errorf("uploading %s to %s: %w", name, t, err)
-		}
-		r.Uploaded = append(r.Uploaded, name)
+		uploads = append(uploads, upload{name, p, st.Size()})
+		r.Transfer.Bytes += st.Size()
 	}
+	r.Transfer.Files = len(uploads)
+
+	var mu sync.Mutex
+	start, last := time.Now(), time.Time{}
+	report := func(force bool) {
+		mu.Lock()
+		defer mu.Unlock()
+		r.Transfer.Elapsed = time.Since(start)
+		if progress != nil && (force || time.Since(last) >= reportEvery) {
+			last = time.Now()
+			progress(r.Transfer)
+		}
+	}
+	copied := func(n int64) {
+		mu.Lock()
+		r.Transfer.Copied += n
+		mu.Unlock()
+		report(false)
+	}
+	report(true)
+	for _, u := range uploads {
+		slog.Info("Uploading", "target", t.String(), "name", u.name, "bytes", u.size)
+		mu.Lock()
+		before := r.Transfer.Copied
+		mu.Unlock()
+		if err := t.Put(ctx, u.name, u.path, u.size, metaFor(u.name), copied); err != nil {
+			return r, fmt.Errorf("uploading %s to %s: %w", u.name, t, err)
+		}
+		// A link, or a target that doesn't count, copies it all at once.
+		mu.Lock()
+		r.Transfer.Copied = before + u.size
+		r.Transfer.FilesDone++
+		mu.Unlock()
+		r.Uploaded = append(r.Uploaded, u.name)
+		report(false)
+	}
+	report(true)
 
 	if prune {
 		var stale []string
@@ -256,7 +345,7 @@ func (d Dir) List(ctx context.Context) (map[string]Object, error) {
 }
 
 // Put copies or links the file into place atomically.
-func (d Dir) Put(ctx context.Context, name, localPath string, size int64, _ Meta) error {
+func (d Dir) Put(ctx context.Context, name, localPath string, size int64, _ Meta, copied func(int64)) error {
 	dst := filepath.Join(d.Root, filepath.FromSlash(name))
 	if d.Link {
 		return LinkOrCopy(localPath, dst)
@@ -274,7 +363,11 @@ func (d Dir) Put(ctx context.Context, name, localPath string, size int64, _ Meta
 	if err != nil {
 		return err
 	}
-	if _, err := io.Copy(out, in); err != nil {
+	var w io.Writer = out
+	if copied != nil {
+		w = countingWriter{out, copied}
+	}
+	if _, err := io.Copy(w, in); err != nil {
 		out.Close()
 		os.Remove(tmp)
 		return err
@@ -284,6 +377,18 @@ func (d Dir) Put(ctx context.Context, name, localPath string, size int64, _ Meta
 		return err
 	}
 	return os.Rename(tmp, dst)
+}
+
+// countingWriter passes each write's byte count to copied.
+type countingWriter struct {
+	w      io.Writer
+	copied func(int64)
+}
+
+func (c countingWriter) Write(p []byte) (int, error) {
+	n, err := c.w.Write(p)
+	c.copied(int64(n))
+	return n, err
 }
 
 func (d Dir) Delete(ctx context.Context, name string) error {
