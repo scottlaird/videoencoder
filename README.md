@@ -1047,9 +1047,9 @@ A local render encodes all of a source's stale renditions with one
 ffmpeg, so the source is decoded once. In a cluster, a big ladder is
 split into batches that run on different workers, when that pays for
 decoding the source again. If the fastest worker able to run the whole
-ladder would take under 10 minutes, or only one worker can run it, it
+ladder would take under a minute, or only one worker can run it, it
 stays whole. Otherwise it's split into as many batches as
-there are workers that can run part of it, with at least 5 minutes of
+there are workers that can run part of it, with at least 30 seconds of
 work in each. Renditions for one kind of hardware device stay
 together. The rest go largest first, each onto the batch with the
 least work that some worker could still run, so an 8K AV1 ladder

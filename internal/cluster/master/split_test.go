@@ -46,6 +46,12 @@ func TestSplitStage(t *testing.T) {
 			want:  [][]int{{0, 1, 2, 3}},
 		},
 		{
+			name:  "a 30-second 8K AV1 ladder, a few minutes of work, splits",
+			stage: Stage{Width: 7680, Height: 4320, Frames: 30 * 30, Outputs: ladder("libsvtav1", 480, 720, 1080, 1440, 2160, 4320)},
+			ws:    workers(3, cpu),
+			want:  [][]int{{0, 1, 2, 3}, {4}, {5}},
+		},
+		{
 			name:  "one worker keeps it whole",
 			stage: Stage{Width: 7680, Height: 4320, Frames: tenMinutes, Outputs: ladder("libsvtav1", 480, 720, 1080, 1440, 2160, 4320)},
 			ws:    workers(1, cpu),

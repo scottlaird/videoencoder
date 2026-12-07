@@ -27,8 +27,8 @@ type Stage struct {
 // splitAbove stays one batch, and no batch is made smaller than
 // minBatch.
 const (
-	splitAbove = 10 * time.Minute
-	minBatch   = 5 * time.Minute
+	splitAbove = time.Minute
+	minBatch   = 30 * time.Second
 )
 
 // Split divides s into batches, each to run as its own task, and
