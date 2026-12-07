@@ -316,11 +316,11 @@ func runStageEncodes(ctx context.Context, r *config.Resolved, d deps, st *stageR
 			work = append(work, func() error {
 				details := make([]string, len(sub.Jobs))
 				for k, j := range sub.Jobs {
-					details[k] = fmt.Sprintf("%s · with %d others from %s", j.Reason, len(sub.Jobs)-1, b.sources[i].Label)
+					details[k] = batchDetail(j.Reason, len(sub.Jobs))
 					progress.StartTask(ctx, r.Name, j.Slot, details[k])
 				}
 				sub.Duration = b.vds[i].Duration
-				sub.Progress = encodeProgress(ctx, r.Name, b.sources[i].Label, sub.Jobs, details)
+				sub.Progress = encodeProgress(ctx, r.Name, b.sources[i].Label, sub.Jobs)
 				err := sub.Run(ctx, d.runner)
 				for _, j := range sub.Jobs {
 					progress.FinishTask(ctx, r.Name, j.Slot, j.Reason, err)
