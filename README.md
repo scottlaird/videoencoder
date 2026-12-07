@@ -1077,7 +1077,11 @@ work in each. Renditions for one kind of hardware device stay
 together. The rest go largest first, each onto the batch with the
 least work that some worker could still run, so an 8K AV1 ladder
 becomes something like "8K and the small renditions" and "the 4K to 6K
-ones". A batch too big for every worker's memory is split again. The
+ones". The batches are sized for the workers' memory, the largest
+for the worker with the most, the next for the next, and so on, so
+workers with less memory get a batch they can hold rather than every
+batch fitting only the biggest. A batch too big for every worker's
+memory is split again. The
 split uses the workers connected when the render starts, so after a
 restart the master waits out its 15 seconds of grace first, and a
 resumed goal gets the same batches as before, letting its running
