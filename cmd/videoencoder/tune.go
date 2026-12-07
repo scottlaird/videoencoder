@@ -3,6 +3,7 @@ package main
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -258,15 +259,37 @@ func tuneVideo(ctx context.Context, r *config.Resolved, stage *config.Stage, adH
 
 	date := time.Now().Format(time.DateOnly)
 	var updates []config.RenditionUpdate
-	for _, p := range passes {
+	// Each pass tunes one source. On a cluster they all run at once, so
+	// one source's slowest search doesn't hold up the next source's;
+	// the queue decides what runs. Here, one after another.
+	tuned := make([][]tune.Result, len(passes))
+	tuneErrs := make([]error, len(passes))
+	tunePass := func(i int) {
+		p := passes[i]
 		// Each pass has its own scratch directory, since references are
 		// named by height alone.
 		pw := filepath.Join(work, p.label)
 		slog.Info("Tuning", "video", r.Name, "source", p.label, "renditions", len(p.targets), "jobs", tu.Jobs)
-		results, err := tu.Tune(ctx, r, r.Sources[p.label], p.vd, p.targets, pw)
-		if err != nil {
-			return 0, err
+		tuned[i], tuneErrs[i] = tu.Tune(ctx, r, r.Sources[p.label], p.vd, p.targets, pw)
+	}
+	if d.chains != nil {
+		var wg sync.WaitGroup
+		for i := range passes {
+			wg.Go(func() { tunePass(i) })
 		}
+		wg.Wait()
+	} else {
+		for i := range passes {
+			if tunePass(i); tuneErrs[i] != nil {
+				break
+			}
+		}
+	}
+	if err := errors.Join(tuneErrs...); err != nil {
+		return 0, err
+	}
+	for pi, p := range passes {
+		results := tuned[pi]
 		var ranges []string
 		for _, tr := range r.Tune.Ranges {
 			ranges = append(ranges, tr.String())

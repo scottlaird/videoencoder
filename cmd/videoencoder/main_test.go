@@ -1222,3 +1222,81 @@ func TestLogicalPathsAndLock(t *testing.T) {
 		t.Errorf("render of a locked video = %v, want a *videolock.HeldError", err)
 	}
 }
+
+// passChains runs chains here, noting which tune pass ("sdr" or "hdr",
+// from the paths in its commands) each is for. A pass's first trial
+// waits, up to a limit, for the other pass to start one, so the test
+// sees whether the passes run at once.
+type passChains struct {
+	mu      sync.Mutex
+	started map[string]bool
+	both    chan struct{}
+}
+
+func (c *passChains) RunChain(ctx context.Context, ch *ffmpeg.Chain) ([]int64, error) {
+	pass, cmds := "sdr", fmt.Sprint(ch.Cmds)
+	if strings.Contains(cmds, "v-hdr.mov") || strings.Contains(cmds, string(filepath.Separator)+"hdr"+string(filepath.Separator)) {
+		pass = "hdr"
+	}
+	c.mu.Lock()
+	first := !c.started[pass]
+	c.started[pass] = true
+	if len(c.started) == 2 {
+		select {
+		case <-c.both:
+		default:
+			close(c.both)
+		}
+	}
+	c.mu.Unlock()
+	if first {
+		select {
+		case <-c.both:
+		case <-time.After(10 * time.Second):
+		}
+	}
+	return ffmpeg.LocalChains{Runner: ffmpeg.ExecRunner{Stdout: io.Discard, Stderr: io.Discard}}.RunChain(ctx, ch)
+}
+
+// On a cluster, a video's SDR and HDR sources are tuned at once, so one
+// source's slowest search doesn't hold up the other's.
+func TestClusterTunesPassesAtOnce(t *testing.T) {
+	requireTools(t, "ffmpeg", "ffprobe")
+	dir := t.TempDir()
+	makeHDRClip(t, filepath.Join(dir, "v-hdr.mov"))
+	makeClip(t, filepath.Join(dir, "v-sdr.mov"))
+	if err := os.WriteFile(filepath.Join(dir, "v.video.yaml"), []byte(`
+sources: {hdr: v-hdr.mov, sdr: v-sdr.mov}
+tune: {ranges: [{start: 0s, duration: 1s}], target_vmaf: 90}
+renditions: {h264-480: null, h264-720: null, h264-1080: null, h265-720: null, h265-1080: null,
+  h265-1440: null, h265-2160: null, av1-480: null, av1-720: null, av1-1080: null, av1-1440: null,
+  av1-2160: null, av1-3240: null, av1-4320: null}
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	o, err := parseArgs([]string{"tune", "--config", "", dir}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	d, _ := testDeps(&out)
+	chains := &passChains{started: map[string]bool{}, both: make(chan struct{})}
+	d.chains = chains
+	start := time.Now()
+	if err := run(context.Background(), o, d); err != nil {
+		t.Fatalf("tune: %v\n%s", err, out.String())
+	}
+	select {
+	case <-chains.both:
+	default:
+		t.Fatalf("only %v tuned", chains.started)
+	}
+	if took := time.Since(start); took > 10*time.Second {
+		t.Errorf("tune took %s: the passes waited for each other", took.Round(time.Second))
+	}
+	for _, want := range []string{"tuned on 1s from 0s of sdr", "tuned on 1s from 0s of hdr"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("tune output lacks %q:\n%s", want, out.String())
+		}
+	}
+}
