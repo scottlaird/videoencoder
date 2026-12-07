@@ -651,11 +651,11 @@ func render(ctx context.Context, r *config.Resolved, d deps, rebuild, only strin
 			work = append(work, func() error {
 				details := make([]string, len(sub.Jobs))
 				for k, j := range sub.Jobs {
-					details[k] = fmt.Sprintf("%s · with %d others from %s", j.Reason, len(sub.Jobs)-1, b.sources[i].Label)
+					details[k] = batchDetail(j.Reason, len(sub.Jobs))
 					progress.StartTask(ctx, r.Name, j.Slot, details[k])
 				}
 				sub.Duration = b.vds[i].Duration
-				sub.Progress = encodeProgress(ctx, r.Name, b.sources[i].Label, sub.Jobs, details)
+				sub.Progress = encodeProgress(ctx, r.Name, b.sources[i].Label, sub.Jobs)
 				err := sub.Run(ctx, d.runner)
 				for _, j := range sub.Jobs {
 					progress.FinishTask(ctx, r.Name, j.Slot, j.Reason, err)
@@ -674,7 +674,7 @@ func render(ctx context.Context, r *config.Resolved, d deps, rebuild, only strin
 			// cluster this says which worker has it.
 			thumbs.Duration = b.vds[b.thumbSrc].Duration
 			thumbs.Progress = func(p ffmpeg.Progress) {
-				progress.UpdateTask(ctx, r.Name, b.thumbs.Slot, p.String()+" · "+b.thumbs.Reason)
+				progress.UpdateTask(ctx, r.Name, b.thumbs.Slot, runningDetail(p, b.thumbs.Reason, 1))
 			}
 			err := thumbs.Run(ctx, d.runner)
 			progress.FinishTask(ctx, r.Name, b.thumbs.Slot, b.thumbs.Reason, err)
@@ -780,18 +780,53 @@ func render(ctx context.Context, r *config.Resolved, d deps, rebuild, only strin
 	return nil
 }
 
+// batchDetail is the task detail for one of n encodes that one ffmpeg
+// makes, rebuilt for reason: "new · with 2 others", or just "new" for
+// an encode with its own ffmpeg. The source is already in the task's
+// name ("sdr/av1-1080").
+func batchDetail(reason string, n int) string {
+	if w := withOthers(n); w != "" {
+		return reason + " · " + w
+	}
+	return reason
+}
+
+// withOthers says how many other encodes share an ffmpeg with one of n:
+// "with 2 others", or "" for none.
+func withOthers(n int) string {
+	switch n {
+	case 0, 1:
+		return ""
+	case 2:
+		return "with 1 other"
+	}
+	return fmt.Sprintf("with %d others", n-1)
+}
+
+// runningDetail is a task's detail as its ffmpeg reports p: while it
+// waits for a worker, the reason it's being rebuilt too, as before it
+// started; once it runs, how far it's got, and how many share it.
+func runningDetail(p ffmpeg.Progress, reason string, n int) string {
+	if p.Waiting {
+		return p.String() + " · " + batchDetail(reason, n)
+	}
+	if w := withOthers(n); w != "" {
+		return p.String() + " · " + w
+	}
+	return p.String()
+}
+
 // progressLogEvery is how often a long encode's progress is logged.
 const progressLogEvery = time.Minute
 
 // encodeProgress is a Batch.Progress for jobs, the outputs one ffmpeg
-// process encodes from video's source: it puts how far ffmpeg has got
-// before each job's task detail (details, in the same order), and logs
-// it every progressLogEvery.
-func encodeProgress(ctx context.Context, video, source string, jobs []*ffmpeg.Job, details []string) func(ffmpeg.Progress) {
+// process encodes from video's source: it sets each job's task detail
+// to runningDetail, and logs how far it's got every progressLogEvery.
+func encodeProgress(ctx context.Context, video, source string, jobs []*ffmpeg.Job) func(ffmpeg.Progress) {
 	var logged time.Duration
 	return func(p ffmpeg.Progress) {
-		for k, j := range jobs {
-			progress.UpdateTask(ctx, video, j.Slot, p.String()+" · "+details[k])
+		for _, j := range jobs {
+			progress.UpdateTask(ctx, video, j.Slot, runningDetail(p, j.Reason, len(jobs)))
 		}
 		if p.Elapsed-logged >= progressLogEvery {
 			logged = p.Elapsed

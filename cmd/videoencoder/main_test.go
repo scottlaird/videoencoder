@@ -1142,13 +1142,15 @@ func TestFlagsForCommand(t *testing.T) {
 }
 
 // TestEncodeProgress checks that a batch's progress goes on each of its
-// tasks, ahead of the detail the task started with.
+// tasks: with why it's rebuilt while it waits for a worker, and without
+// once it runs.
 func TestEncodeProgress(t *testing.T) {
 	rec := &recorder{}
 	ctx := progress.WithReporter(context.Background(), rec)
-	jobs := []*ffmpeg.Job{{Slot: "sdr/av1-1080"}, {Slot: "sdr/av1-720"}}
-	report := encodeProgress(ctx, "v", "main", jobs, []string{"new · with 1 others from main", "settings changed · with 1 others from main"})
-	report(ffmpeg.Progress{Encoded: 3 * time.Second, Total: 20 * time.Second, Elapsed: 2 * time.Minute})
+	jobs := []*ffmpeg.Job{{Slot: "sdr/av1-1080", Reason: "new"}, {Slot: "sdr/av1-720", Reason: "settings changed"}}
+	report := encodeProgress(ctx, "v", "main", jobs)
+	report(ffmpeg.Progress{Waiting: true})
+	report(ffmpeg.Progress{Encoded: 3 * time.Second, Total: 20 * time.Second, Elapsed: 2 * time.Minute, Worker: "render1"})
 	var got []string
 	for _, e := range rec.events {
 		if e.Kind == progress.TaskUpdated && e.Video == "v" {
@@ -1156,8 +1158,10 @@ func TestEncodeProgress(t *testing.T) {
 		}
 	}
 	want := []string{
-		"sdr/av1-1080: 15% · 2:00, about 11:20 left · new · with 1 others from main",
-		"sdr/av1-720: 15% · 2:00, about 11:20 left · settings changed · with 1 others from main",
+		"sdr/av1-1080: waiting for a worker · new · with 1 other",
+		"sdr/av1-720: waiting for a worker · settings changed · with 1 other",
+		"sdr/av1-1080: on render1 · 15% · 2:00, about 11:20 left · with 1 other",
+		"sdr/av1-720: on render1 · 15% · 2:00, about 11:20 left · with 1 other",
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("updates = %q, want %q", got, want)
@@ -1216,5 +1220,20 @@ func TestLogicalPathsAndLock(t *testing.T) {
 	var he *videolock.HeldError
 	if err := run(context.Background(), o, d); !errors.As(err, &he) {
 		t.Errorf("render of a locked video = %v, want a *videolock.HeldError", err)
+	}
+}
+
+func TestBatchDetail(t *testing.T) {
+	for _, tc := range []struct {
+		n    int
+		want string
+	}{
+		{1, "new"},
+		{2, "new · with 1 other"},
+		{7, "new · with 6 others"},
+	} {
+		if got := batchDetail("new", tc.n); got != tc.want {
+			t.Errorf("batchDetail(%d) = %q, want %q", tc.n, got, tc.want)
+		}
 	}
 }
