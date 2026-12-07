@@ -65,7 +65,9 @@ func goalExec(m *master.Master, globalPath string) master.GoalExec {
 			rebuiltSince: g.Created,
 			cluster:      m,
 		}
-		return run(ctx, goalOptions(g.GoalRequest, globalPath), d)
+		o := goalOptions(g.GoalRequest, globalPath)
+		o.goal = g.ID
+		return run(ctx, o, d)
 	}
 }
 

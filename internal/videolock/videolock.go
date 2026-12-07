@@ -41,9 +41,15 @@ type Holder struct {
 	// Owner is a random token telling this holder from a later one
 	// with the same host and pid.
 	Owner string `json:"owner"`
+	// Goal is the cluster goal holding it, if a master is; the master
+	// is one process for every goal, so its pid says little.
+	Goal string `json:"goal,omitempty"`
 }
 
 func (h Holder) String() string {
+	if h.Goal != "" {
+		return fmt.Sprintf("goal %s (%s on %s) since %s", h.Goal, h.Purpose, h.Host, h.Started.Format(time.DateTime))
+	}
 	return fmt.Sprintf("%s on %s (pid %d) since %s", h.Purpose, h.Host, h.PID, h.Started.Format(time.DateTime))
 }
 
@@ -55,6 +61,12 @@ type HeldError struct {
 }
 
 func (e *HeldError) Error() string {
+	if e.Holder.Goal != "" {
+		// Its master is running, refreshing the lock, so removing it
+		// would only let two goals work on the video at once.
+		return fmt.Sprintf("%s is locked by %s; videoencoder cancel %s to stop it, or wait for it to finish",
+			e.Path, e.Holder, e.Holder.Goal)
+	}
 	return fmt.Sprintf("%s is locked by %s; it was last refreshed %s ago (remove it if that process is gone)",
 		e.Path, e.Holder, e.Age.Round(time.Second))
 }
@@ -87,12 +99,16 @@ var (
 
 // Acquire takes the lock at path for purpose, taking over an abandoned
 // one, or returns a *HeldError.
-func Acquire(path, purpose string) (*Lock, error) {
+func Acquire(path, purpose string) (*Lock, error) { return AcquireFor(path, purpose, "") }
+
+// AcquireFor is Acquire for the cluster goal goal ("" for none), which
+// the lock names to anyone it keeps out.
+func AcquireFor(path, purpose, goal string) (*Lock, error) {
 	host, err := os.Hostname()
 	if err != nil {
 		return nil, err
 	}
-	h := Holder{Host: host, PID: os.Getpid(), Purpose: purpose, Started: now().UTC(), Owner: token()}
+	h := Holder{Host: host, PID: os.Getpid(), Purpose: purpose, Started: now().UTC(), Owner: token(), Goal: goal}
 	data, err := json.Marshal(h)
 	if err != nil {
 		return nil, err

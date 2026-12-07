@@ -57,6 +57,7 @@ import (
 )
 
 type options struct {
+	goal       string // the cluster goal this run is, on a master
 	mode       string // "render", "plan", "publish" or "tune"
 	publish    bool   // publish after rendering
 	prune      bool
@@ -271,7 +272,7 @@ func runOne(ctx context.Context, o options, d deps, it item) (err error) {
 	}
 	// Everything else writes the video's outputs or sidecar, so only
 	// one process, here or on another host, may do it at a time.
-	lock, err := videolock.Acquire(videolock.Path(it.video.Dir, it.video.Name), o.mode)
+	lock, err := videolock.AcquireFor(videolock.Path(it.video.Dir, it.video.Name), o.mode, o.goal)
 	if err != nil {
 		return err
 	}

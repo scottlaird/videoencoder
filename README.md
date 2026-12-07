@@ -560,7 +560,13 @@ While a video is rendered, tuned or published, a lock file,
 on this host or another sharing the storage, off it. A second run
 fails with who holds the lock. The holder touches the file every 30
 seconds; a lock untouched for 3 minutes, or whose holder was on this
-host and has exited, is taken over. `plan` doesn't lock. The rest of the cleanup waits until the new stream is
+host and has exited, is taken over. `plan` doesn't lock. On a
+cluster, the lock names the goal holding it, and a second goal for
+the same video fails saying to `videoencoder cancel` that goal: the
+master runs every goal, so its process is never gone, and removing
+the lock by hand would let both run at once.
+
+The rest of the cleanup waits until the new stream is
 complete: replaced and removed outputs are deleted then. Each video's
 `<name>.state.json` in its `outdir` records what was built, so a
 deletion only ever touches files that video made, and several videos
