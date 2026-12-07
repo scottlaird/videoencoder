@@ -188,7 +188,7 @@ func (m *Master) eligibleLocked(t *task, w *workerState, req api.LeaseRequest) b
 	if !canRunLocked(t, w) {
 		return false
 	}
-	if !t.spec.Needs.Resources.Fits(req.Free) && (!req.Idle || !m.bigEnoughLocked(t, w)) {
+	if !fitsFree(t.spec.Needs.Resources, req.Free, w.Caps.Budget) && (!req.Idle || !m.bigEnoughLocked(t, w)) {
 		return false
 	}
 	if !t.exclude[w.Name] {
@@ -221,6 +221,18 @@ func (m *Master) bigEnoughLocked(t *task, w *workerState) bool {
 		}
 	}
 	return true
+}
+
+// fitsFree reports whether need fits in free, what's left of budget:
+// memory and device sessions exactly, and threads with api.ThreadSlack
+// of the budget to spare, counting a task as no more threads than the
+// whole budget, since it can't run more at once than that.
+func fitsFree(need, free, budget api.Resources) bool {
+	if budget.Threads > 0 {
+		need.Threads = min(need.Threads, budget.Threads)
+		free.Threads += api.ThreadSlack * budget.Threads
+	}
+	return need.Fits(free)
 }
 
 // holdWithin is how close to the best estimate a worker's must be for
@@ -257,7 +269,7 @@ func (m *Master) preferredLocked(t *task, w *workerState) bool {
 // should end, taking a task that overruns its estimate to have a
 // tenth of it left. +Inf if nothing it runs has an estimate.
 func (m *Master) freeInLocked(o *workerState, t *task, now time.Time) float64 {
-	if p := o.pending; p != nil && (p.Idle || t.spec.Needs.Resources.Fits(p.Free)) {
+	if p := o.pending; p != nil && (p.Idle || fitsFree(t.spec.Needs.Resources, p.Free, o.Caps.Budget)) {
 		return 0
 	}
 	soonest, running := math.Inf(1), false
