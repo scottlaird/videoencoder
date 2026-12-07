@@ -68,7 +68,7 @@ func TestEnroll(t *testing.T) {
 		t.Errorf("facts = %v, want os and cpus", m.Facts)
 	}
 
-	kp, err := pki.NewKeypair(filepath.Join(hostDir, pki.KeyFile), filepath.Join(hostDir, pki.CertFile))
+	kp, err := pki.NewKeypair(filepath.Join(hostDir, pki.KeyFile), pki.OwnCert(hostDir, pki.RoleWorker))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -106,6 +106,38 @@ func TestEnroll(t *testing.T) {
 	}
 	if data, _ := os.ReadFile(filepath.Join(confDir, conf.WorkerFile)); !strings.Contains(string(data), "kept") {
 		t.Error("re-enrolling replaced an existing worker.yaml")
+	}
+}
+
+// A host enrolled as a worker and then as a client keeps both
+// certificates, one per role, on the same key.
+func TestEnrollBothRoles(t *testing.T) {
+	a := authority(t)
+	hostDir, confDir := t.TempDir(), t.TempDir()
+	worker := pki.Identity{Role: pki.RoleWorker, Name: "scottdesk"}
+	client := pki.Identity{Role: pki.RoleClient, Name: "scottdesk"}
+	for _, id := range []pki.Identity{worker, client} {
+		if _, err, joinErr := pipeJoin(t, a, hostDir, confDir, id, id); err != nil || joinErr != nil {
+			t.Fatalf("enroll %v: %v, %v", id, err, joinErr)
+		}
+	}
+	for _, id := range []pki.Identity{worker, client} {
+		kp, err := pki.NewKeypair(filepath.Join(hostDir, pki.KeyFile), pki.OwnCert(hostDir, id.Role))
+		if err != nil {
+			t.Fatalf("%s keypair: %v", id.Role, err)
+		}
+		leaf, err := kp.Leaf()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, err := pki.IdentityOf(leaf); err != nil || got != id {
+			t.Errorf("%s certificate identity = %v, %v; want %v", id.Role, got, err, id)
+		}
+	}
+	for _, f := range []string{conf.WorkerFile, conf.ClientFile} {
+		if !conf.Exists(filepath.Join(confDir, f)) {
+			t.Errorf("no %s", f)
+		}
 	}
 }
 
@@ -160,7 +192,7 @@ func TestSSH(t *testing.T) {
 	if _, err := a.SSH(t.Context(), []string{fake}, "render1", self, id, os.Stderr); err != nil {
 		t.Fatalf("SSH() = %v", err)
 	}
-	if !conf.Exists(filepath.Join(hostDir, pki.CertFile)) {
+	if !conf.Exists(filepath.Join(hostDir, pki.RoleCertFile(pki.RoleWorker))) {
 		t.Error("no certificate on the host after SSH()")
 	}
 }

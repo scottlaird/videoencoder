@@ -33,7 +33,7 @@ func TestClusterInitEnrollRemove(t *testing.T) {
 	if err := conf.Load(filepath.Join(masterConf, conf.MasterFile), &m); err != nil || m.Address != "https://master.example:8443" {
 		t.Errorf("master.yaml address = %q, %v", m.Address, err)
 	}
-	for _, f := range []string{pki.CAKeyFile, pki.CACertFile, pki.ServerKeyFile, pki.ServerCert, pki.KeyFile, pki.CertFile, pki.RegistryFile} {
+	for _, f := range []string{pki.CAKeyFile, pki.CACertFile, pki.ServerKeyFile, pki.ServerCert, pki.KeyFile, pki.RoleCertFile(pki.RoleClient), pki.RegistryFile} {
 		if !conf.Exists(filepath.Join(masterDir, f)) {
 			t.Errorf("init didn't write %s", f)
 		}
@@ -70,7 +70,7 @@ func TestClusterInitEnrollRemove(t *testing.T) {
 	if !strings.Contains(out.String(), "Enrolled worker/render1") {
 		t.Errorf("enroll output:\n%s", out.String())
 	}
-	if !conf.Exists(filepath.Join(hostDir, pki.CertFile)) || !conf.Exists(filepath.Join(hostConf, conf.WorkerFile)) {
+	if !conf.Exists(filepath.Join(hostDir, pki.RoleCertFile(pki.RoleWorker))) || !conf.Exists(filepath.Join(hostConf, conf.WorkerFile)) {
 		t.Error("enroll didn't leave a certificate and worker.yaml on the host")
 	}
 

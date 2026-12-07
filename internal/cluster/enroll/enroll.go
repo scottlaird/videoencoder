@@ -159,7 +159,7 @@ func saveBundle(dir, confDir, role string, b Message, pub crypto.PublicKey) erro
 	if err := pki.WriteFile(filepath.Join(dir, pki.CACertFile), pki.EncodeCert(ca), 0o644); err != nil {
 		return err
 	}
-	if err := pki.WriteFile(filepath.Join(dir, pki.CertFile), pki.EncodeCert(cert), 0o644); err != nil {
+	if err := pki.WriteFile(filepath.Join(dir, pki.RoleCertFile(role)), pki.EncodeCert(cert), 0o644); err != nil {
 		return err
 	}
 	file := conf.ClientFile
