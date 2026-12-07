@@ -244,9 +244,11 @@ func TestAdHocEndToEnd(t *testing.T) {
 	if firstStart < lastQueue {
 		t.Errorf("a task started (event %d) before the last was queued (event %d)", firstStart, lastQueue)
 	}
-	// One batched video encode, audio, one batch of posters.
-	if got := runner.calls["ffmpeg"]; got != 3 {
-		t.Errorf("first run: %d ffmpeg calls, want 3", got)
+	// One batched video encode, seek thumbnails on their own (in one
+	// batch, they'd keep ffmpeg from reporting progress), audio, one
+	// batch of posters.
+	if got := runner.calls["ffmpeg"]; got != 4 {
+		t.Errorf("first run: %d ffmpeg calls, want 4", got)
 	}
 	// Defaults put outputs beside the source, under the video's name.
 	streamdir := filepath.Join(dir, "stream", "src")
