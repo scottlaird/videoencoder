@@ -56,6 +56,12 @@ type Resources struct {
 	Sessions map[string]int `json:"sessions,omitempty"`
 }
 
+// ThreadSlack is how far past its thread budget a busy worker may go,
+// as a share of the budget. Too many threads only slows each task a
+// little, and an encode's estimate is what it could use, not what it
+// needs; memory and device sessions are counted strictly.
+const ThreadSlack = 0.5
+
 // Fits reports whether r fits within free.
 func (r Resources) Fits(free Resources) bool {
 	if r.Threads > free.Threads || r.MemoryGB > free.MemoryGB {
