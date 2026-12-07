@@ -113,26 +113,26 @@ func TestWorkerRunsSeveralTasksWithinItsBudget(t *testing.T) {
 	c := newTestCluster(t)
 	media := c.media()
 	rec := &recorder{release: make(chan struct{})}
-	// Each 480p x264 task needs about 2 + 4 threads: three fit in 20,
-	// not four.
+	// Each 480p x264 task needs about 2 + 4 threads: with half the
+	// budget of slack, five fit in 20 + 10, not six.
 	c.startWorker("render1", rec.exec, 20*time.Millisecond, withCaps(api.Caps{
 		Encoders: []string{"libx264"}, Budget: api.Resources{Threads: 20, MemoryGB: 16},
 	}))
 	r := &Runner{M: c.m, Tag: "m"}
 	var wg sync.WaitGroup
-	errs := make(chan error, 4)
-	for i := range 4 {
+	errs := make(chan error, 6)
+	for i := range 6 {
 		argv := encodeCommand(t, media, "t"+string(rune('a'+i)), "libx264", "-vf", "scale=854:480")
 		wg.Go(func() { errs <- r.Run(context.Background(), argv) })
 	}
-	waitFor(t, "three tasks to start", func() bool { return rec.count() == 3 })
-	time.Sleep(3 * c.m.poll) // the fourth doesn't fit
-	if n := rec.count(); n != 3 {
-		t.Errorf("%d tasks started with room for 3", n)
+	waitFor(t, "five tasks to start", func() bool { return rec.count() >= 5 })
+	time.Sleep(3 * c.m.poll) // the sixth doesn't fit
+	if n := rec.count(); n != 5 {
+		t.Errorf("%d tasks started with room for 5", n)
 	}
 	ws := c.m.Workers()
-	if len(ws[0].Tasks) != 3 || ws[0].InUse.Threads != 18 {
-		t.Errorf("worker shows %d tasks using %g threads, want 3 and 18", len(ws[0].Tasks), ws[0].InUse.Threads)
+	if len(ws[0].Tasks) != 5 || ws[0].InUse.Threads != 30 {
+		t.Errorf("worker shows %d tasks using %g threads, want 5 and 30", len(ws[0].Tasks), ws[0].InUse.Threads)
 	}
 	close(rec.release)
 	wg.Wait()
@@ -142,8 +142,8 @@ func TestWorkerRunsSeveralTasksWithinItsBudget(t *testing.T) {
 			t.Error(err)
 		}
 	}
-	if rec.peak != 3 {
-		t.Errorf("peak concurrency %d, want 3", rec.peak)
+	if rec.peak != 5 {
+		t.Errorf("peak concurrency %d, want 5", rec.peak)
 	}
 }
 
@@ -201,6 +201,39 @@ func TestBigTaskWaitsForAWorkerWithTheMemory(t *testing.T) {
 	close(big.release)
 	waitFor(t, "the 8K task on big", func() bool { return big.count() == 2 })
 	wg.Wait()
+}
+
+// A busy worker takes a task that goes past its thread budget by up to
+// half of it, but no further.
+func TestThreadSlack(t *testing.T) {
+	c := newTestCluster(t)
+	media := c.media()
+	rec := &recorder{release: make(chan struct{})}
+	c.startWorker("w", rec.exec, 20*time.Millisecond, withCaps(api.Caps{
+		Encoders: []string{"libsvtav1"}, Budget: api.Resources{Threads: 32, MemoryGB: 64},
+	}))
+	r := &Runner{M: c.m, Tag: "m"}
+	var wg sync.WaitGroup
+	// 23 threads, leaving 9 free; then two of 18 each. The first fits
+	// with the slack (18 <= 9 + 16), the second doesn't (18 > -9 + 16).
+	// Memory isn't what limits them: all three come to about 27 GB.
+	for i, scale := range []string{"5120:2880", "3840:2160", "3840:2160"} {
+		argv := encodeCommand(t, media, "t"+string(rune('a'+i)), "libsvtav1", "-vf", "scale="+scale)
+		wg.Go(func() { r.Run(context.Background(), argv) })
+		if i == 0 {
+			waitFor(t, "the first task", func() bool { return rec.count() == 1 })
+		}
+	}
+	waitFor(t, "a second task within the slack", func() bool { return rec.count() == 2 })
+	time.Sleep(5 * c.m.poll)
+	if n := rec.count(); n != 2 {
+		t.Errorf("%d tasks running; want 2, the third past the slack", n)
+	}
+	close(rec.release)
+	wg.Wait()
+	if n := rec.count(); n != 3 {
+		t.Errorf("%d tasks ran, want 3", n)
+	}
 }
 
 func TestDeviceSessionsLimitConcurrency(t *testing.T) {

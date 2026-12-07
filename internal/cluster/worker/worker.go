@@ -166,8 +166,8 @@ func (w *Worker) session(ctx context.Context) error {
 	}
 	for {
 		free, idle, quarantined := w.free()
-		if !idle && free.Threads < 1 {
-			// Full: wait for a task to end.
+		if !idle && free.Threads+api.ThreadSlack*w.caps().Budget.Threads < 1 {
+			// Full, slack and all: wait for a task to end.
 			select {
 			case <-w.changedChan():
 			case <-w.rehello:
