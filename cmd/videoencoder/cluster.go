@@ -187,7 +187,7 @@ func clusterInit(dir, confDir, addrList, port string, reissue bool, stdout io.Wr
 	if err := reg.Add(ccert, enroll.Facts()); err != nil {
 		return err
 	}
-	if err := pki.WriteFile(filepath.Join(dir, pki.CertFile), pki.EncodeCert(ccert), 0o644); err != nil {
+	if err := pki.WriteFile(filepath.Join(dir, pki.RoleCertFile(pki.RoleClient)), pki.EncodeCert(ccert), 0o644); err != nil {
 		return err
 	}
 	clientPath := filepath.Join(confDir, conf.ClientFile)

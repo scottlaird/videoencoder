@@ -357,3 +357,40 @@ func TestRegistrySeesOtherWriters(t *testing.T) {
 		t.Error("the first registry didn't see the other's revocation")
 	}
 }
+
+// OwnCert prefers the role's own file and falls back to the older
+// shared cert.pem only when that certificate is for the role.
+func TestOwnCert(t *testing.T) {
+	c := newCluster(t)
+	dir := t.TempDir()
+	worker := c.issue("w", Issue{ID: Identity{Role: RoleWorker, Name: "render1"}})
+	data, err := os.ReadFile(worker.CertPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	own := filepath.Join(dir, RoleCertFile(RoleWorker))
+	if got := OwnCert(dir, RoleWorker); got != own {
+		t.Errorf("no files: OwnCert(worker) = %q, want %q", got, own)
+	}
+
+	legacy := filepath.Join(dir, CertFile)
+	if err := WriteFile(legacy, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ role, want string }{
+		{RoleWorker, legacy},
+		{RoleClient, filepath.Join(dir, RoleCertFile(RoleClient))},
+	} {
+		if got := OwnCert(dir, tc.role); got != tc.want {
+			t.Errorf("legacy worker cert.pem: OwnCert(%s) = %q, want %q", tc.role, got, tc.want)
+		}
+	}
+
+	if err := WriteFile(own, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := OwnCert(dir, RoleWorker); got != own {
+		t.Errorf("both files: OwnCert(worker) = %q, want %q", got, own)
+	}
+}

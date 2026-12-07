@@ -26,8 +26,32 @@ const (
 	ServerCert    = "server.pem"
 	RegistryFile  = "registry.json"
 	KeyFile       = "key.pem"
-	CertFile      = "cert.pem"
+	// CertFile is where versions before per-role files kept a host's
+	// one certificate; OwnCert still reads it.
+	CertFile = "cert.pem"
 )
+
+// RoleCertFile is the file for a host's certificate in role, such as
+// "worker.pem". Each role has its own, so a host that is both a worker
+// and a client keeps both; they share KeyFile.
+func RoleCertFile(role string) string { return role + ".pem" }
+
+// OwnCert is the path of this host's certificate in role in dir: the
+// role's own file, or the older shared CertFile if the role has no file
+// yet and CertFile is for that role.
+func OwnCert(dir, role string) string {
+	path := filepath.Join(dir, RoleCertFile(role))
+	if _, err := os.Stat(path); err == nil {
+		return path
+	}
+	legacy := filepath.Join(dir, CertFile)
+	if cert, err := LoadCert(legacy); err == nil {
+		if id, err := IdentityOf(cert); err == nil && id.Role == role {
+			return legacy
+		}
+	}
+	return path
+}
 
 // DefaultDir is $XDG_CONFIG_HOME/videoencoder/cluster, or
 // ~/.config/videoencoder/cluster.

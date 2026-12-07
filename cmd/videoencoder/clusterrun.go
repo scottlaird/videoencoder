@@ -157,7 +157,8 @@ func runMaster(ctx context.Context, args []string, stderr io.Writer) error {
 }
 
 // memberClient is a client for the master, as this host's member
-// certificate, with the master's address from file in confDir.
+// certificate for file's role, with the master's address from file in
+// confDir.
 func memberClient(dir, confDir, file string) (*api.Client, *pki.Keypair, error) {
 	var addr string
 	path := filepath.Join(confDir, file)
@@ -182,7 +183,11 @@ func memberClient(dir, confDir, file string) (*api.Client, *pki.Keypair, error) 
 	if err != nil {
 		return nil, nil, fmt.Errorf("%s: %w", path, err)
 	}
-	own, err := pki.NewKeypair(filepath.Join(dir, pki.KeyFile), filepath.Join(dir, pki.CertFile))
+	role := pki.RoleClient
+	if file == conf.WorkerFile {
+		role = pki.RoleWorker
+	}
+	own, err := pki.NewKeypair(filepath.Join(dir, pki.KeyFile), pki.OwnCert(dir, role))
 	if err != nil {
 		return nil, nil, err
 	}
