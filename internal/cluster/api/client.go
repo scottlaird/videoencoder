@@ -11,6 +11,7 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 )
 
@@ -34,6 +35,14 @@ func NewClient(base *url.URL, tlsConfig *tls.Config) *Client {
 	}
 }
 
+// url is the address of path, which may end in a query.
+func (c *Client) url(path string) string {
+	path, query, _ := strings.Cut(path, "?")
+	u := c.Base.JoinPath(path)
+	u.RawQuery = query
+	return u.String()
+}
+
 // Do sends in (if not nil) to path with method and decodes the reply
 // into out (if not nil). It reports a 204 as (false, nil), and any
 // error reply as an *Error.
@@ -46,7 +55,7 @@ func (c *Client) Do(ctx context.Context, method, path string, in, out any) (bool
 		}
 		body = bytes.NewReader(data)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, c.Base.JoinPath(path).String(), body)
+	req, err := http.NewRequestWithContext(ctx, method, c.url(path), body)
 	if err != nil {
 		return false, err
 	}
@@ -118,7 +127,7 @@ func Sleep(ctx context.Context, d time.Duration) error {
 // Stream GETs path as server-sent events, calling f with each event's
 // data until the stream ends, f returns an error, or ctx is done.
 func (c *Client) Stream(ctx context.Context, path string, f func(data []byte) error) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.Base.JoinPath(path).String(), nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.url(path), nil)
 	if err != nil {
 		return err
 	}

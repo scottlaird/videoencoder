@@ -211,9 +211,8 @@ func TestGoalFailsAndCancels(t *testing.T) {
 		t.Errorf("cancelled goal's file = %+v", f)
 	}
 	var live []api.GoalSummary
-	cl.Do(ctx, http.MethodGet, api.PathGoals+"?state=live", nil, &live)
-	if len(live) != 0 {
-		t.Errorf("live goals = %+v", live)
+	if _, err := cl.Do(ctx, http.MethodGet, api.PathGoals+"?state=live", nil, &live); err != nil || len(live) != 0 {
+		t.Errorf("live goals = %+v, %v", live, err)
 	}
 	if len(c.m.Goals()) != 2 {
 		t.Errorf("Goals() = %+v", c.m.Goals())
