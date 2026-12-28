@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/scottlaird/videoencoder/internal/config"
 )
 
 // tree lists the files under dir.
@@ -126,5 +128,25 @@ renditions:
 	files := tree(t, out)
 	if len(files) != 5 || slices.ContainsFunc(files, func(f string) bool { return strings.Contains(f, "SDR") }) {
 		t.Errorf("files with only an HDR source = %q", files)
+	}
+}
+
+func TestNFOLocation(t *testing.T) {
+	r := &config.Resolved{Name: "baker5"}
+	r.Metadata = config.Metadata{Tags: []string{"river"}, Country: "US", State: "Washington", County: "Whatcom", Season: "fall"}
+	for _, tc := range []struct{ plot, want string }{
+		{"", "<plot>Whatcom County, Washington, US</plot>"},
+		{"A river.\n", "<plot>A river.&#xA;&#xA;Whatcom County, Washington, US</plot>"},
+	} {
+		r.Metadata.Plot = tc.plot
+		b, err := nfo(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, w := range []string{tc.want, "<country>US</country>", "<genre>river</genre>", "<genre>Fall</genre>", "<genre>Whatcom County</genre>", "<tag>Washington</tag>"} {
+			if !strings.Contains(string(b), w) {
+				t.Errorf("movie.nfo lacks %s:\n%s", w, b)
+			}
+		}
 	}
 }

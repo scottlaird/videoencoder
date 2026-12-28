@@ -3,6 +3,7 @@ package config
 import (
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -77,6 +78,7 @@ gone: {title: Gone}
 func TestMetadataErrors(t *testing.T) {
 	for _, tc := range []struct{ name, project, metadata, want string }{
 		{"unknown field", libraryProject, "a: {titel: x}", "titel"},
+		{"bad season", libraryProject, "a: {season: autumn}", "winter, spring, summer, fall"},
 		{"bad date", libraryProject, "a: {date: June}", "metadata.date"},
 		{"shared folder", strings.Replace(libraryProject, "{name_year}/", "", 1), "", "its own folder"},
 		{"stream", "source_dir: ../src\nlibrary: {nfo: true}\n", "", "library is only for output: files"},
@@ -88,6 +90,27 @@ func TestMetadataErrors(t *testing.T) {
 		_, err := (&Loader{}).Load(Video{Name: "a", Dir: filepath.Join(root, "enc")})
 		if err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s: Load() = %v, want an error with %q", tc.name, err, tc.want)
+		}
+	}
+}
+
+func TestMetadataLabels(t *testing.T) {
+	for _, tc := range []struct {
+		m        Metadata
+		labels   []string
+		location string
+	}{
+		{Metadata{}, nil, ""},
+		{Metadata{Tags: []string{"river"}}, []string{"river"}, ""},
+		{Metadata{Tags: []string{"river", "Washington"}, Country: "US", State: "Washington", County: "Whatcom", Place: "Picture Lake", Season: "fall"},
+			[]string{"river", "Washington", "Fall", "Whatcom County"}, "Picture Lake, Whatcom County, Washington, US"},
+		{Metadata{Country: "Canada", County: "Peace River County"}, []string{"Peace River County"}, "Peace River County, Canada"},
+	} {
+		if got := tc.m.Labels(); !slices.Equal(got, tc.labels) {
+			t.Errorf("%+v Labels() = %q, want %q", tc.m, got, tc.labels)
+		}
+		if got := tc.m.Location(); got != tc.location {
+			t.Errorf("%+v Location() = %q, want %q", tc.m, got, tc.location)
 		}
 	}
 }

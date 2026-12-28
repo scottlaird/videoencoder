@@ -253,11 +253,19 @@ files/20261221-canyon1 (2026)/
     tagline: A quiet morning
     plot: Snow falling into the canyon.
     tags: [canyon, snow]
+    country: US
+    state: New Mexico
+    county: Sandoval
+    place: Jemez Mountains
+    season: winter  # winter, spring, summer or fall
   frogs: {date: 2025-06-01}
   ```
 
   A video's `metadata` can also go in its config, like any setting.
   Tags are written as both `<genre>`, which Plex shows, and `<tag>`.
+  Plex has no fields for a state, county or season, so those are added
+  to the tags as `New Mexico`, `Sandoval County` and `Winter`. The
+  country has its own field, and the whole location ends the plot.
 
 ## Commands
 
@@ -491,7 +499,7 @@ renditions:
 | `encoders` | The ladder's encoder slots by name, described below. |
 | `renditions` | The ladder, described below. |
 | `tune` | How `videoencoder tune` works: `target_vmaf` (default 95), `ranges` (`[{start: 0s, duration: 8s}]`), `anchors` (2), `jobs` (anchor searches run at once; default 0, one per eight CPU threads), `vmaf_model` and `vmaf_model_2160`, and `hdr` with HDR renditions' `target_vmaf`, `vmaf_model` and `vmaf_model_2160` (see below). |
-| `metadata` | What the video is: `title`, `date`, `tagline`, `plot`, `tags`, `director` and `credits`; see [Plex](#plex). |
+| `metadata` | What the video is: `title`, `date`, `tagline`, `plot`, `tags`, `country`, `state`, `county`, `place`, `season`, `director` and `credits`; see [Plex](#plex). |
 | `library` | For a files output with a folder per video, `nfo` and `artwork` add what media servers use; see [Plex](#plex). |
 | `poster` | `offset`, `widths`, `formats` (`avif`, `jpg`, `webp`), `gainmap_formats`, and `hdr` for plain PQ HDR posters. |
 | `thumbnails` | `enabled`, `interval` in seconds, `height`, and `columns` × `rows` per tile. |
