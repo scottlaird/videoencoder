@@ -7,14 +7,18 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"go.yaml.in/yaml/v4"
 )
 
-// Source labels that a source_dir gives its files.
-const (
-	MainSource = "main" // name.mov
-	SDRSource  = "sdr"  // name-sdr.mov
-	HDRSource  = "hdr"  // name-hdr.mov
-)
+// MainSource is the label a source_dir gives a file with no suffix. One
+// with suffixes is labeled with them, such as "hdr" or "hdr-8k".
+const MainSource = "main"
+
+// DefaultSourceSuffixes are the endings that mark a file in a source_dir
+// as a version of another, as name-hdr.mov and name-8k.mov are of
+// name.mov.
+var DefaultSourceSuffixes = []string{"sdr", "hdr", "1080p", "4k", "6k", "8k"}
 
 // sourceExts are the files in a source_dir that are videos.
 var sourceExts = []string{".m4v", ".mkv", ".mov", ".mp4", ".mxf"}
@@ -39,11 +43,11 @@ type scanned struct {
 }
 
 // scanSources groups the video files directly in dir into videos by
-// name. name.mov, name-sdr.mov and name-hdr.mov, with any case of
+// name. name.mov, name-hdr.mov and name-hdr-8k.mov, with any case of
 // suffix and extension, are sources of the video "name". It only lists
 // dir, without looking at each file, since every video's config load
 // calls it and dir may be large and on a network share.
-func scanSources(dir string) (map[string]*scanned, error) {
+func scanSources(dir string, suffixes []string) (map[string]*scanned, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return nil, fmt.Errorf("source_dir: %w", err)
@@ -58,7 +62,7 @@ func scanSources(dir string) (map[string]*scanned, error) {
 			continue
 		}
 		path := filepath.Join(dir, e.Name())
-		name, label := splitSourceName(strings.TrimSuffix(e.Name(), ext))
+		name, label := splitSourceName(strings.TrimSuffix(e.Name(), ext), suffixes)
 		v := videos[name]
 		if v == nil {
 			v = &scanned{sources: map[string]string{}}
@@ -74,15 +78,54 @@ func scanSources(dir string) (map[string]*scanned, error) {
 }
 
 // splitSourceName splits a file name, without its extension, into its
-// video's name and the label of the source it is.
-func splitSourceName(stem string) (name, label string) {
-	lower := strings.ToLower(stem)
-	for _, label := range []string{SDRSource, HDRSource} {
-		if n := len(stem) - len(label) - 1; n > 0 && strings.HasSuffix(lower, "-"+label) {
-			return stem[:n], label
+// video's name and the label of the source it is: the suffixes on its
+// end, in any order there but in the order of suffixes in the label,
+// so "hike-8k-hdr" is hike's "hdr-8k".
+func splitSourceName(stem string, suffixes []string) (name, label string) {
+	name = stem
+	found := map[string]bool{}
+	for {
+		i := strings.LastIndex(name, "-")
+		if i <= 0 {
+			break
+		}
+		suffix := strings.ToLower(name[i+1:])
+		if !slices.Contains(suffixes, suffix) || found[suffix] {
+			break
+		}
+		found[suffix] = true
+		name = name[:i]
+	}
+	var labels []string
+	for _, s := range suffixes {
+		if found[s] {
+			labels = append(labels, s)
 		}
 	}
-	return stem, MainSource
+	if len(labels) == 0 {
+		return stem, MainSource
+	}
+	return name, strings.Join(labels, "-")
+}
+
+// sourceSuffixes is the source_suffixes of the project file at path, in
+// lower case, or DefaultSourceSuffixes if it has none.
+func sourceSuffixes(project *yaml.Node, path string) ([]string, error) {
+	n := mappingValue(project, "source_suffixes")
+	if n == nil || isNull(n) {
+		return DefaultSourceSuffixes, nil
+	}
+	var list []string
+	if err := n.Load(&list); err != nil {
+		return nil, fmt.Errorf("%s: source_suffixes: %w", path, err)
+	}
+	for i, s := range list {
+		if s == "" || strings.Contains(s, "-") {
+			return nil, fmt.Errorf("%s: source_suffixes: %q must be a word, without its dash", path, s)
+		}
+		list[i] = strings.ToLower(s)
+	}
+	return list, nil
 }
 
 // settling returns the names of the videos with a source that is being

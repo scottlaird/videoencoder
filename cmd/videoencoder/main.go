@@ -357,7 +357,6 @@ type built struct {
 	vd        probe.VideoData // of the first source
 	sources   []plan.Source   // in encoding order; the first supplies audio
 	vds       []probe.VideoData
-	targets   plan.Targets
 	perSource [][]*ffmpeg.Job // rendition jobs, in target order
 	audio     *ffmpeg.Job     // nil for a silent video
 	posters   []plan.Poster
@@ -416,6 +415,7 @@ func prepare(ctx context.Context, r *config.Resolved, d deps) (*built, error) {
 	if err := b.addRenditions(r, "", nil); err != nil {
 		return nil, err
 	}
+	b.warnUnused(r.Name)
 	var err error
 	if r.Output == config.OutputFiles {
 		// A files output's encodes carry their own audio, and it has no
@@ -453,12 +453,7 @@ func (b *built) addRenditions(r *config.Resolved, prefix string, accepts func(st
 	if err != nil {
 		return err
 	}
-	b.targets = nil
-	for _, t := range ladder.Filter(b.vd) {
-		if accepts == nil || accepts(t.Name) {
-			b.targets = append(b.targets, t)
-		}
-	}
+	fitted := fitLadder(ladder, b.vds)
 	b.perSource = nil
 	b.info = map[*ffmpeg.Job]rendition{}
 	sdr, _ := toneSources(b.vds)
@@ -467,7 +462,10 @@ func (b *built) addRenditions(r *config.Resolved, prefix string, accepts func(st
 	for i, src := range b.sources {
 		hdr := b.vds[i].Tone() == probe.HDR
 		var js []*ffmpeg.Job
-		for _, t := range b.targets {
+		for _, t := range fitted[i] {
+			if accepts != nil && !accepts(t.Name) {
+				continue
+			}
 			// SDR-only encoders skip HDR sources, unless there is no
 			// SDR source, in which case they tone-map it.
 			toneMap := t.Encoder.SDROnly && hdr

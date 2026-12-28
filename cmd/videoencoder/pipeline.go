@@ -56,7 +56,7 @@ type decision struct {
 // audio, posters and thumbnails, which every stage shares; its own
 // renditions are dropped.
 func planStages(r *config.Resolved, p *config.Pipeline, base *built) ([]*stageRun, error) {
-	base.targets, base.perSource = nil, nil
+	base.perSource = nil
 	var stages []*stageRun
 	for i, s := range p.Stages {
 		rs, err := r.WithProfile(s.Profile)
