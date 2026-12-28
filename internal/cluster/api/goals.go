@@ -161,5 +161,5 @@ type GoalSummary struct {
 	Goal
 	Finished int    `json:"finished"`
 	Total    int    `json:"total"`
-	Current  string `json:"current,omitempty"` // the video it's on
+	Current  string `json:"current,omitempty"` // the videos it's on, as "a and 2 more"
 }

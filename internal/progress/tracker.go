@@ -167,6 +167,19 @@ func (t *Tracker) Snapshot() []Video {
 	return out
 }
 
+// Waiting reports whether v has been started but has nothing under way:
+// everything it has left is waiting for a worker.
+func (v Video) Waiting() bool {
+	waiting := false
+	for _, t := range v.Tasks {
+		if t.Status == Running && !t.State.Waiting {
+			return false
+		}
+		waiting = waiting || t.Pending()
+	}
+	return v.Status == Running && waiting
+}
+
 // Counts reports how many videos have finished (done or failed), and
 // how many there are.
 func Counts(videos []Video) (finished, total int) {

@@ -94,16 +94,19 @@ func heading(st styles, name string, width int) string {
 func videoLines(s screen, st styles, room int) []string {
 	var done, running, queued []progress.Video
 	for _, v := range s.videos {
-		switch v.Status {
-		case progress.Running:
-			running = append(running, v)
-		case progress.Queued:
+		switch {
+		case v.Waiting(), v.Status == progress.Queued:
 			queued = append(queued, v)
+		case v.Status == progress.Running:
+			running = append(running, v)
 		default:
 			done = append(done, v)
 		}
 	}
 	line := func(v progress.Video) string {
+		if v.Waiting() {
+			return st.dim.Render("· " + v.Name)
+		}
 		switch v.Status {
 		case progress.Running:
 			return st.running.Render(fmt.Sprintf("▶ %-28s %8s", v.Name, duration(v.Elapsed(s.now))))
@@ -121,13 +124,24 @@ func videoLines(s screen, st styles, room int) []string {
 }
 
 // taskLines lists the tasks of each running video in room lines, each
-// video's under its name when more than one is running.
+// video's under its name when more than one is running. Videos only
+// waiting for a worker are left out, unless they all are.
 func taskLines(s screen, st styles, room int) []string {
-	var running []progress.Video
+	var running, waiting []progress.Video
 	for _, v := range s.videos {
-		if v.Status == progress.Running {
+		switch {
+		case v.Waiting():
+			waiting = append(waiting, v)
+		case v.Status == progress.Running:
 			running = append(running, v)
 		}
+	}
+	if len(running) == 0 && len(waiting) > 0 {
+		running = waiting[:1]
+	}
+	// Each needs its name, and the two lines of a running batch.
+	if most := max(1, room/3); len(running) > most {
+		running = running[:most]
 	}
 	if len(running) == 0 || room <= 0 {
 		return nil

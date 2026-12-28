@@ -117,3 +117,53 @@ func TestManifestConcurrentRecord(t *testing.T) {
 		t.Errorf("saved %d entries (%v), want 20", len(back.Entries), err)
 	}
 }
+
+func TestEachVideo(t *testing.T) {
+	its := make([]item, 6)
+	for i := range its {
+		its[i].video.Name = fmt.Sprint(i)
+	}
+	for _, atOnce := range []int{1, 3} {
+		var mu sync.Mutex
+		running, most := 0, 0
+		all := make(chan struct{}) // closed when atOnce are running
+		errs := eachVideo(context.Background(), its, atOnce, func(it item) error {
+			mu.Lock()
+			running++
+			most = max(most, running)
+			if running == atOnce {
+				select {
+				case <-all:
+				default:
+					close(all)
+				}
+			}
+			mu.Unlock()
+			select {
+			case <-all:
+			case <-time.After(5 * time.Second):
+				return errors.New("not enough at once")
+			}
+			mu.Lock()
+			running--
+			mu.Unlock()
+			if it.video.Name == "4" {
+				return errors.New("four")
+			}
+			return nil
+		})
+		if most != atOnce {
+			t.Errorf("%d videos ran at once, want %d", most, atOnce)
+		}
+		if err := errors.Join(errs...); err == nil || err.Error() != "four" || errs[4] == nil {
+			t.Errorf("errors = %v, want only video 4's", errs)
+		}
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	n := 0
+	eachVideo(ctx, its, 1, func(item) error { n++; cancel(); return nil })
+	if n != 1 {
+		t.Errorf("%d videos ran, want none after the cancel", n)
+	}
+}
