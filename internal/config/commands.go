@@ -39,6 +39,11 @@ type CommandTarget struct {
 	// limited to paramValue's characters, so that one can't smuggle in
 	// a shell or lftp command, or an option.
 	Params map[string]string `yaml:"params"`
+	// Once runs the command after the last video of a run instead of
+	// after each: once for all the videos that would run it with the
+	// same arguments in the same streamdir. It's for commands that
+	// mirror the whole directory, so it can't take {name} or {files}.
+	Once bool `yaml:"once"`
 }
 
 var (
@@ -118,6 +123,19 @@ func (c *Command) Params() []string {
 	return ps
 }
 
+// perVideo returns the placeholder in c that differs between videos
+// sharing a streamdir, or "".
+func (c *Command) perVideo() string {
+	for _, a := range c.Argv {
+		for _, p := range []string{"{name}", "{files}"} {
+			if strings.Contains(a, p) {
+				return p
+			}
+		}
+	}
+	return ""
+}
+
 // Expand returns c's arguments for a video named name, whose stream or
 // files are in dir, given the target's params.
 func (c *Command) Expand(params map[string]string, name, dir string, files []string) ([]string, error) {
@@ -166,6 +184,9 @@ func (r *Resolved) CheckDelivery() error {
 		}
 		if _, err := c.Expand(t.Command.Params, r.Name, r.Streamdir, nil); err != nil {
 			return fmt.Errorf("publish target %q: command %s: %w", name, t.Command.Name, err)
+		}
+		if p := c.perVideo(); t.Command.Once && p != "" {
+			return fmt.Errorf("publish target %q: once can't be used with command %s, whose %s differs for each video", name, t.Command.Name, p)
 		}
 	}
 	return nil

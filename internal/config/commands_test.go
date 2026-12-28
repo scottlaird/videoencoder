@@ -123,3 +123,24 @@ func TestCommandErrors(t *testing.T) {
 		t.Errorf("a command target without a name: Load() = %v", err)
 	}
 }
+
+func TestCommandOnce(t *testing.T) {
+	for _, tc := range []struct{ command, want string }{
+		{"{name: hyperdeck, once: true, params: {host: h, path: /p/}}", ""},
+		{"{name: scp, params: {host: h}}", ""},
+		{"{name: scp, once: true, params: {host: h}}", "once can't be used with command scp, whose {files} differs"},
+	} {
+		dir := t.TempDir()
+		global := filepath.Join(dir, "config.yaml")
+		write(t, global, globalCommands)
+		write(t, filepath.Join(dir, "v"+SidecarSuffix), "sources: {main: v.mov}\npublish: {to: [x], targets: {x: {command: "+tc.command+"}}}\n")
+		r, err := (&Loader{GlobalPath: global}).Load(Video{Name: "v", Dir: dir})
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = r.CheckDelivery()
+		if (tc.want == "") != (err == nil) || err != nil && !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("CheckDelivery() of %s = %v, want %q", tc.command, err, tc.want)
+		}
+	}
+}

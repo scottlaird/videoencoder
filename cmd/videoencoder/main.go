@@ -181,6 +181,9 @@ type deps struct {
 	// video's encodes, audio and posters then run at once, on as many
 	// workers as are free, and big ladders are split into batches.
 	cluster splitter
+	// after collects the delivery commands that wait for the run's last
+	// video. run sets it.
+	after *deliveries
 }
 
 // splitter divides a source's stale renditions into batches: a
@@ -257,6 +260,7 @@ func run(ctx context.Context, o options, d deps) error {
 	// One video's failure, such as an unreadable source, doesn't stop
 	// the others.
 	var errs []error
+	d.after = &deliveries{}
 	for _, it := range its {
 		progress.StartVideo(ctx, it.video.Name)
 		err := runOne(ctx, o, d, it)
@@ -265,8 +269,11 @@ func run(ctx context.Context, o options, d deps) error {
 			errs = append(errs, fmt.Errorf("%s: %w", it.video.Name, err))
 		}
 		if ctx.Err() != nil {
-			break
+			return errors.Join(errs...)
 		}
+	}
+	if err := d.after.run(ctx); err != nil {
+		errs = append(errs, err)
 	}
 	return errors.Join(errs...)
 }
@@ -293,7 +300,7 @@ func runOne(ctx context.Context, o options, d deps, it item) (err error) {
 	}()
 	switch o.mode {
 	case "publish":
-		return publishTask(ctx, r, o.prune, "publish")
+		return publishTask(ctx, r, d.after, o.prune, "publish")
 	case "tune":
 		return tunePipeline(ctx, r, o.pipeline, it.adHoc, d)
 	}
@@ -329,18 +336,18 @@ func runOne(ctx context.Context, o options, d deps, it item) (err error) {
 		return err
 	}
 	if publishing {
-		return publishTask(ctx, r, o.prune, "publish")
+		return publishTask(ctx, r, d.after, o.prune, "publish")
 	}
 	return nil
 }
 
 // publishTask publishes r as a reported task, named task.
-func publishTask(ctx context.Context, r *config.Resolved, prune bool, task string) error {
+func publishTask(ctx context.Context, r *config.Resolved, dl *deliveries, prune bool, task string) error {
 	if len(r.Publish.To) == 0 {
 		return nil
 	}
 	progress.StartTask(ctx, r.Name, task, strings.Join(r.Publish.To, ", "))
-	detail, err := publishVideo(ctx, r, prune, func(s string) { progress.UpdateTask(ctx, r.Name, task, s) })
+	detail, err := publishVideo(ctx, r, dl, prune, func(s string) { progress.UpdateTask(ctx, r.Name, task, s) })
 	progress.FinishTask(ctx, r.Name, task, detail, err)
 	return err
 }
