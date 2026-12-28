@@ -33,6 +33,20 @@ segment_duration: 5s
 # test clips that people should be able to re-encode themselves.
 copy_sources: false
 
+# What the video is, for library below: title, date (YYYY-MM-DD),
+# tagline, plot, tags (a list), director and credits. All optional. A
+# title and date that are unset come from the name: 20261221-canyon1 is
+# "Canyon 1", of 2026-12-21. A source_dir can also hold a metadata.yaml,
+# mapping its videos' names to these. None of this affects encodes.
+metadata: {}
+
+# For a files output that a media server such as Plex shows, with a
+# folder for each video (file: "{name_year}/{name_year} - {tone}.mp4").
+# nfo writes the metadata to movie.nfo. artwork writes poster.jpg,
+# background.jpg and a poster named for each file, all SDR frames from
+# poster.offset.
+library: {nfo: false, artwork: false}
+
 # Seek thumbnails: a frame every interval seconds, height pixels high,
 # tiled columns x rows to a JPEG, and added to dash.mpd (as a DASH-IF
 # thumbnail AdaptationSet) and hls.m3u8 (as an image playlist).

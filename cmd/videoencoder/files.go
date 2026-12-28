@@ -8,7 +8,6 @@ import (
 
 	"github.com/scottlaird/videoencoder/internal/config"
 	"github.com/scottlaird/videoencoder/internal/ffmpeg"
-	"github.com/scottlaird/videoencoder/internal/plan"
 	"github.com/scottlaird/videoencoder/internal/publish"
 )
 
@@ -22,17 +21,18 @@ func packageTask(r *config.Resolved) string {
 	return "package"
 }
 
-// placement is one encode of a files output and its file's name.
+// placement is one encode of a files output, with its file's name.
 type placement struct {
-	j    *ffmpeg.Job
-	file string
+	j *ffmpeg.Job
+	rendition
 }
 
 // placeFiles puts a files output's encodes in streamdir under their
 // file names, as hard links to the encodes (or copies, if streamdir is
-// on another filesystem), and copies the sources too for copy_sources.
-// It returns the names, for the stream's file list.
-func placeFiles(r *config.Resolved, sources []plan.Source, placed []placement) ([]string, error) {
+// on another filesystem), and copies the sources too for copy_sources,
+// and adds what library asks for. It returns the names, for the
+// stream's file list.
+func placeFiles(r *config.Resolved, b *built, placed []placement) ([]string, error) {
 	var names []string
 	for _, p := range placed {
 		if err := publish.LinkOrCopy(p.j.Result(), filepath.Join(r.Streamdir, filepath.FromSlash(p.file))); err != nil {
@@ -40,8 +40,16 @@ func placeFiles(r *config.Resolved, sources []plan.Source, placed []placement) (
 		}
 		names = append(names, p.file)
 	}
+	if r.Library.Enabled() {
+		libFiles, err := placeLibrary(r, b.posters, placed)
+		if err != nil {
+			return nil, err
+		}
+		names = append(names, libFiles...)
+		warnHDRSmaller(r, b.vds, placed)
+	}
 	if r.CopySources {
-		srcFiles, err := copySources(r.Streamdir, sources)
+		srcFiles, err := copySources(r.Streamdir, b.sources)
 		if err != nil {
 			return nil, err
 		}
@@ -54,11 +62,11 @@ func placeFiles(r *config.Resolved, sources []plan.Source, placed []placement) (
 }
 
 // stepFiles is placeFiles, reported as r's packaging task.
-func stepFiles(ctx context.Context, r *config.Resolved, sources []plan.Source, placed []placement) ([]string, error) {
+func stepFiles(ctx context.Context, r *config.Resolved, b *built, placed []placement) ([]string, error) {
 	var names []string
 	err := step(ctx, r.Name, packageTask(r), func() error {
 		var err error
-		names, err = placeFiles(r, sources, placed)
+		names, err = placeFiles(r, b, placed)
 		return err
 	})
 	if err != nil {

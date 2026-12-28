@@ -82,6 +82,9 @@ func Discover(root string) ([]Video, error) {
 				if err != nil {
 					return fmt.Errorf("%s: %w", path, err)
 				}
+				if err := checkMetadataNames(src, found); err != nil {
+					return err
+				}
 				for _, name := range slices.Sorted(maps.Keys(found)) {
 					s, v := found[name], Video{Name: name, Dir: dir}
 					switch {
@@ -109,6 +112,21 @@ func Discover(root string) ([]Video, error) {
 		return strings.Compare(filepath.Join(a.Dir, a.Name), filepath.Join(b.Dir, b.Name))
 	})
 	return videos, nil
+}
+
+// checkMetadataNames warns of entries in dir's metadata file for videos
+// that aren't there, as after a rename.
+func checkMetadataNames(dir string, found map[string]*scanned) error {
+	n, err := loadMetadata(dir)
+	if err != nil || n == nil {
+		return err
+	}
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		if name := n.Content[i].Value; found[name] == nil {
+			slog.Warn("Metadata for a video that isn't there", "video", name, "file", filepath.Join(dir, MetadataFile))
+		}
+	}
+	return nil
 }
 
 // AdHoc describes a video given only as source files on the command

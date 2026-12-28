@@ -176,8 +176,7 @@ func renderPipeline(ctx context.Context, r *config.Resolved, d deps, p *config.P
 	if base.thumbs != nil {
 		aux = append(aux, "thumbnails")
 	}
-	isFiles := r.Output == config.OutputFiles
-	if !isFiles {
+	if len(base.posters) > 0 {
 		aux = append(aux, "posters")
 	}
 	if len(base.gainmaps) > 0 {
@@ -212,7 +211,7 @@ func renderPipeline(ctx context.Context, r *config.Resolved, d deps, p *config.P
 				})
 			})
 		}
-		if !isFiles {
+		if len(base.posters) > 0 {
 			work = append(work, func() error {
 				return step(ctx, r.Name, "posters", func() error { return runPosters(ctx, d, base, o.rebuild) })
 			})
@@ -383,10 +382,10 @@ func packagePipeline(ctx context.Context, r *config.Resolved, d deps, base *buil
 	if r.Output == config.OutputFiles {
 		placed := make([]placement, len(chosen))
 		for i, c := range chosen {
-			placed[i] = placement{c.j, c.info.file}
+			placed[i] = placement{c.j, c.info}
 		}
 		var err error
-		if files, err = placeFiles(r, base.sources, placed); err != nil {
+		if files, err = placeFiles(r, base, placed); err != nil {
 			return err
 		}
 		mpd = r.Streamdir

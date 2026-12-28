@@ -51,9 +51,10 @@ type Target struct {
 	Audio []string
 }
 
-// FileFor is t's File for an encode of the source labeled source.
-func (t *Target) FileFor(source string) string {
-	return strings.NewReplacer("{rendition}", t.Name, "{source}", source, "{height}", strconv.FormatUint(t.Height, 10)).Replace(t.File)
+// FileFor is t's File for an encode, in tone, of the source labeled
+// source.
+func (t *Target) FileFor(source string, tone probe.Tone) string {
+	return strings.NewReplacer("{rendition}", t.Name, "{source}", source, "{tone}", string(tone), "{height}", strconv.FormatUint(t.Height, 10)).Replace(t.File)
 }
 
 // ForHDR returns t as it encodes an HDR source to HDR, with its HDR
@@ -440,6 +441,41 @@ func Posters(p config.Poster, src Source, vd probe.VideoData, tone probe.Tone, o
 				Height: h,
 			})
 		}
+	}
+	return out
+}
+
+// The images Artwork makes, named as media servers want their files.
+const (
+	ArtworkPoster     = "poster"
+	ArtworkBackground = "background"
+)
+
+// Artwork returns the jobs for a media server's images of src (whose
+// video is vd): an upright poster and a wide background, cropped from
+// the middle of the frame at offset, or halfway through a video that's
+// shorter. They are SDR, tone-mapped if src is HDR. The last part of
+// each job's slot is the image's name.
+func Artwork(offset string, src Source, vd probe.VideoData, outdir string) []Poster {
+	if off, _ := config.ParseOffset(offset); vd.Duration > 0 && off >= vd.Duration {
+		offset = strconv.FormatFloat(vd.Duration.Seconds()/2, 'f', 3, 64)
+	}
+	base := []string{"ffmpeg", "-loglevel", "warning", "-y", "-ss", offset, "-i", src.Path}
+	var out []Poster
+	for _, a := range []struct {
+		name string
+		w, h uint64
+	}{{ArtworkPoster, 1000, 1500}, {ArtworkBackground, 1920, 1080}} {
+		vf := fmt.Sprintf("%s:force_original_aspect_ratio=increase:%s,crop=%d:%d,format=yuv420p", Scale(a.w, a.h), fullRange, a.w, a.h)
+		if vd.Tone() == probe.HDR {
+			vf = ToneMapSDR + "," + vf
+		}
+		args := []string{"-vf", vf, "-frames:v", "1", "-update", "1", "-c:v", "mjpeg", "-q:v", "3",
+			"-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709"}
+		out = append(out, Poster{
+			Job:    newJobWithBase(src, base, outdir, "artwork/"+a.name, "artwork-"+a.name, ".jpg", args),
+			Source: src.Label, Tone: probe.SDR, Format: "jpg", Width: a.w, Height: a.h,
+		})
 	}
 	return out
 }

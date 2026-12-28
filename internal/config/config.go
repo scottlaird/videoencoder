@@ -42,6 +42,10 @@ type Config struct {
 	// CopySources adds each source file, under its own name, to the
 	// stream, so it's published alongside the renditions.
 	CopySources bool `yaml:"copy_sources"`
+	// Metadata describes the video, and Library puts that and artwork
+	// beside a files output's files.
+	Metadata Metadata `yaml:"metadata"`
+	Library  Library  `yaml:"library"`
 	// SegmentDuration is the length of the stream's segments, in
 	// ParseOffset's forms. Every rendition gets a keyframe at each
 	// segment boundary, so segments line up across renditions.
@@ -313,8 +317,9 @@ type Rendition struct {
 	Keep string `yaml:"keep"`
 	// File is the name of the rendition's file in a files output,
 	// relative to streamdir. Its extension picks the container, and
-	// {name}, {rendition}, {source} and {height} are filled in; unset
-	// means DefaultFile.
+	// {name}, {name_year} (the name and, if it's known, the year, as
+	// "hike (2026)"), {rendition}, {source}, {tone} (SDR or HDR) and
+	// {height} are filled in; unset means DefaultFile.
 	File string `yaml:"file"`
 }
 
@@ -339,8 +344,8 @@ func validateFile(f string) error {
 		return nil
 	}
 	for _, m := range fileFields.FindAllString(f, -1) {
-		if !slices.Contains([]string{"{name}", "{rendition}", "{source}", "{height}"}, m) {
-			return fmt.Errorf("file %q: unknown field %s (want {name}, {rendition}, {source} or {height})", f, m)
+		if !slices.Contains([]string{"{name}", "{name_year}", "{rendition}", "{source}", "{tone}", "{height}"}, m) {
+			return fmt.Errorf("file %q: unknown field %s (want {name}, {name_year}, {rendition}, {source}, {tone} or {height})", f, m)
 		}
 	}
 	clean := filepath.ToSlash(filepath.Clean(f))
@@ -487,6 +492,9 @@ func (c *Config) Validate() error {
 	}
 	if c.Outdir == "" || c.Streamdir == "" {
 		return fmt.Errorf("outdir and streamdir are required")
+	}
+	if err := c.Metadata.validate(); err != nil {
+		return err
 	}
 	if d, err := ParseOffset(c.SegmentDuration); err != nil {
 		return fmt.Errorf("segment_duration: %w", err)
