@@ -66,6 +66,10 @@ type Config struct {
 type layer struct {
 	Config `yaml:",inline"`
 	Videos map[string]any `yaml:"videos"`
+	// SourceDir, in a project file, is a directory whose video files
+	// are each a video of the project file's directory; see
+	// scanSources.
+	SourceDir string `yaml:"source_dir"`
 	// Paths is read only from the global config, by LoadPaths, and
 	// Commands by LoadCommands.
 	Paths    Paths    `yaml:"paths"`

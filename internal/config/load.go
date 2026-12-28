@@ -186,7 +186,7 @@ func (l *Loader) layers(v Video) ([]source, error) {
 			return nil, err
 		}
 		if n != nil {
-			layers = append(layers, source{l.GlobalPath, withoutKey(withoutKey(withoutKey(n, "videos"), "paths"), "commands")})
+			layers = append(layers, source{l.GlobalPath, withoutKey(withoutKey(withoutKey(withoutKey(n, "videos"), "source_dir"), "paths"), "commands")})
 		}
 	}
 
@@ -206,8 +206,13 @@ func (l *Loader) layers(v Video) ([]source, error) {
 		if mappingValue(n, "commands") != nil {
 			return nil, fmt.Errorf("%s: %s", path, commandsGlobalOnly)
 		}
-		layers = append(layers, source{path, withoutKey(n, "videos")})
+		layers = append(layers, source{path, withoutKey(withoutKey(n, "videos"), "source_dir")})
 		if dir == v.Dir {
+			if s, err := scannedLayer(n, v, path); err != nil {
+				return nil, err
+			} else if s != nil {
+				layers = append(layers, source{path + " source_dir", s})
+			}
 			if entry, err = videoEntry(n, v.Name, path); err != nil {
 				return nil, err
 			}
@@ -226,6 +231,9 @@ func (l *Loader) layers(v Video) ([]source, error) {
 		if mappingValue(n, "videos") != nil {
 			return nil, fmt.Errorf("%s: a sidecar can't define videos", sidecar)
 		}
+		if mappingValue(n, "source_dir") != nil {
+			return nil, fmt.Errorf("%s: source_dir belongs in a %s, since it defines many videos", sidecar, ProjectFile)
+		}
 		if mappingValue(n, "paths") != nil {
 			return nil, fmt.Errorf("%s: paths: belongs in the global config, since it says where this host mounts each root", sidecar)
 		}
@@ -243,6 +251,44 @@ func (l *Loader) layers(v Video) ([]source, error) {
 		layers = append(layers, source{"command line", &o})
 	}
 	return layers, nil
+}
+
+// sourceDir is the source_dir of the project file at path, as an
+// absolute path, or "" if it has none.
+func sourceDir(project *yaml.Node, path string) string {
+	n := mappingValue(project, "source_dir")
+	if n == nil || n.Value == "" || isNull(n) {
+		return ""
+	}
+	if filepath.IsAbs(n.Value) {
+		return filepath.Clean(n.Value)
+	}
+	return filepath.Join(filepath.Dir(path), n.Value)
+}
+
+// scannedLayer returns the sources that the source_dir of the project
+// file at path has for v, or nil.
+func scannedLayer(project *yaml.Node, v Video, path string) (*yaml.Node, error) {
+	dir := sourceDir(project, path)
+	if dir == "" {
+		return nil, nil
+	}
+	videos, err := scanSources(dir)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	s := videos[v.Name]
+	if s == nil {
+		return nil, nil
+	}
+	if s.conflict != nil {
+		return nil, fmt.Errorf("video %s in %s: %w", v.Name, dir, s.conflict)
+	}
+	var n yaml.Node
+	if err := n.Encode(map[string]any{"sources": s.sources}); err != nil {
+		return nil, err
+	}
+	return &n, nil
 }
 
 // videoEntry returns the "videos.<name>" layer of a project file, or nil.
