@@ -19,10 +19,16 @@ const (
 // sourceExts are the files in a source_dir that are videos.
 var sourceExts = []string{".m4v", ".mkv", ".mov", ".mp4", ".mxf"}
 
-// settleTime is how long a file in a source_dir must go unmodified
-// before Discover takes it to be finished: an export in progress keeps
-// changing its file.
-const settleTime = 2 * time.Minute
+const (
+	// settleTime is how long a file in a source_dir must go unmodified
+	// before Discover takes it to be finished.
+	settleTime = 2 * time.Minute
+	// maxExport is longer than any export takes.
+	maxExport = 24 * time.Hour
+)
+
+// growthWait is how long Discover watches recent files for growth.
+var growthWait = 5 * time.Second
 
 // scanned is one video found in a source_dir.
 type scanned struct {
@@ -79,18 +85,46 @@ func splitSourceName(stem string) (name, label string) {
 	return stem, MainSource
 }
 
-// settling reports whether any of v's sources may still be being
-// written at now. A time well in the future is a wrong clock, not a
-// recent change.
-func (v *scanned) settling(now time.Time) (bool, error) {
-	for _, path := range v.sources {
-		st, err := os.Stat(path)
-		if err != nil {
-			return false, fmt.Errorf("source_dir: %w", err)
-		}
-		if now.Sub(st.ModTime()).Abs() < settleTime {
-			return true, nil
+// settling returns the names of the videos with a source that is being
+// written. A file changed within settleTime of now counts, but over SMB
+// a file can keep its first modification time until it's closed, so
+// ones changed within maxExport are also watched for growth. A time
+// well in the future is a wrong clock, not a recent change.
+func settling(videos map[string]*scanned, now time.Time) (map[string]bool, error) {
+	busy := map[string]bool{}
+	sizes := map[string]int64{} // of the files to watch
+	for name, v := range videos {
+		for _, path := range v.sources {
+			st, err := os.Stat(path)
+			if err != nil {
+				return nil, fmt.Errorf("source_dir: %w", err)
+			}
+			switch age := now.Sub(st.ModTime()).Abs(); {
+			case age < settleTime:
+				busy[name] = true
+			case age < maxExport:
+				sizes[path] = st.Size()
+			}
 		}
 	}
-	return false, nil
+	if len(sizes) == 0 {
+		return busy, nil
+	}
+	time.Sleep(growthWait)
+	for name, v := range videos {
+		for _, path := range v.sources {
+			size, watched := sizes[path]
+			if !watched {
+				continue
+			}
+			st, err := os.Stat(path)
+			if err != nil {
+				return nil, fmt.Errorf("source_dir: %w", err)
+			}
+			if st.Size() != size {
+				busy[name] = true
+			}
+		}
+	}
+	return busy, nil
 }

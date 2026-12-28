@@ -118,24 +118,37 @@ func TestSourceDirSkips(t *testing.T) {
 }
 
 func TestSettling(t *testing.T) {
-	now := time.Now()
-	old, src := filepath.Join(t.TempDir(), "v-hdr.mov"), filepath.Join(t.TempDir(), "v.mov")
-	write(t, old, "")
-	write(t, src, "")
-	if err := os.Chtimes(old, now.Add(-time.Hour), now.Add(-time.Hour)); err != nil {
-		t.Fatal(err)
-	}
-	for _, tc := range []struct {
-		age  time.Duration
-		want bool
-	}{{0, true}, {time.Minute, true}, {-10 * time.Second, true}, {3 * time.Minute, false}, {-24 * time.Hour, false}} {
-		if err := os.Chtimes(src, now.Add(-tc.age), now.Add(-tc.age)); err != nil {
+	defer func(d time.Duration) { growthWait = d }(growthWait)
+	growthWait = 200 * time.Millisecond
+	now, dir := time.Now(), t.TempDir()
+	videos := map[string]*scanned{}
+	add := func(name string, age time.Duration) string {
+		p := filepath.Join(dir, name+".mov")
+		write(t, p, "")
+		if err := os.Chtimes(p, now.Add(-age), now.Add(-age)); err != nil {
 			t.Fatal(err)
 		}
-		v := &scanned{sources: map[string]string{MainSource: src, HDRSource: old}}
-		if got, err := v.settling(now); got != tc.want || err != nil {
-			t.Errorf("settling, changed %v ago = %v, %v, want %v", tc.age, got, err, tc.want)
-		}
+		videos[name] = &scanned{sources: map[string]string{MainSource: p}}
+		return p
+	}
+	add("now", 0)
+	add("minute", time.Minute)
+	add("clockskew", -10*time.Second)
+	add("hour", time.Hour)
+	add("future", -48*time.Hour)
+	growing := add("growing", time.Hour)
+	// Like an export over SMB, it grows but keeps its time.
+	time.AfterFunc(growthWait/4, func() {
+		os.WriteFile(growing, []byte("more"), 0o644)
+		os.Chtimes(growing, now.Add(-time.Hour), now.Add(-time.Hour))
+	})
+	got, err := settling(videos, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]bool{"now": true, "minute": true, "clockskew": true, "growing": true}
+	if !maps.Equal(got, want) {
+		t.Errorf("settling() = %v, want %v", got, want)
 	}
 }
 

@@ -393,8 +393,8 @@ renditions:
 - **Paths.** The video belongs to the config's directory, so `outdir`,
   `streamdir`, locks and any `foo.video.yaml` for one video's settings
   are relative to that, and nothing is written in the source folder.
-- **Skipped files.** A video changed in the last two minutes may still
-  be exporting, so it's left for the next run. So is one with two files
+- **Skipped files.** A video changed in the last two minutes, or
+  still growing, is being exported, so it's left for the next run. So is one with two files
   for the same source, such as `foo.mov` and `foo.mp4`. Both are logged.
 - **Deleted sources.** Outputs of a source that's gone are kept.
 

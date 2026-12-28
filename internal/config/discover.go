@@ -78,18 +78,17 @@ func Discover(root string) ([]Video, error) {
 				if err != nil {
 					return fmt.Errorf("%s: %w", path, err)
 				}
+				busy, err := settling(found, time.Now())
+				if err != nil {
+					return fmt.Errorf("%s: %w", path, err)
+				}
 				for _, name := range slices.Sorted(maps.Keys(found)) {
 					s, v := found[name], Video{Name: name, Dir: dir}
-					if s.conflict != nil {
+					switch {
+					case s.conflict != nil:
 						slog.Warn("Skipping an ambiguous video", "video", name, "dir", src, "err", s.conflict)
 						skip[v] = true
-						continue
-					}
-					switch settling, err := s.settling(time.Now()); {
-					case err != nil:
-						slog.Warn("Skipping an unreadable video", "video", name, "err", err)
-						skip[v] = true
-					case settling:
+					case busy[name]:
 						slog.Warn("Skipping a video that may still be being written", "video", name, "dir", src)
 						skip[v] = true
 					default:
