@@ -7,9 +7,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/scottlaird/videoencoder/internal/probe"
 	"github.com/scottlaird/videoencoder/internal/progress"
 )
 
@@ -225,5 +228,75 @@ publish:
 	}
 	if runs.calls["ffmpeg"] != 0 {
 		t.Errorf("ran ffmpeg %d times before finding the command missing", runs.calls["ffmpeg"])
+	}
+}
+
+// A source_dir's files are each rendered with no config of their own:
+// an SDR-only encoder ignores a pair's HDR file and tone-maps one with
+// no SDR version, and a file that can't be read stops nothing else.
+func TestSourceDirRender(t *testing.T) {
+	requireTools(t, "ffmpeg", "ffprobe")
+	root := t.TempDir()
+	src, enc := filepath.Join(root, "src"), filepath.Join(root, "enc")
+	for _, d := range []string{src, enc} {
+		if err := os.Mkdir(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	makeClip(t, filepath.Join(src, "pair.mov"))
+	makeHDRClip(t, filepath.Join(src, "pair-hdr.mov"))
+	makeHDRClip(t, filepath.Join(src, "hdronly.mov"))
+	if err := os.WriteFile(filepath.Join(src, "broken.mov"), []byte("not a movie"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-time.Hour)
+	sources, _ := os.ReadDir(src)
+	for _, e := range sources {
+		if err := os.Chtimes(filepath.Join(src, e.Name()), old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	project := `
+source_dir: ../src
+output: files
+outdir: transcodes
+streamdir: files
+encoders: {h264: null, h265: null, av1: null, hd: {codec: libx264, sdr_only: true, args: [-pix_fmt, yuv420p]}}
+renditions:
+  hd: {encoder: hd, height: 240, file: "{name}.HD.mov"}
+`
+	if err := os.WriteFile(filepath.Join(enc, "videoencoder.yaml"), []byte(project), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	o, err := parseArgs([]string{"--config", "", enc}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	render := func() int {
+		t.Helper()
+		d, runs := testDeps(io.Discard)
+		err := run(context.Background(), o, d)
+		if err == nil || !strings.Contains(err.Error(), "broken") || strings.Contains(err.Error(), "pair") {
+			t.Errorf("render = %v, want an error for broken only", err)
+		}
+		return len(runs.calls)
+	}
+	render()
+	files, _ := filepath.Glob(filepath.Join(enc, "files", "*"))
+	want := []string{filepath.Join(enc, "files", "hdronly.HD.mov"), filepath.Join(enc, "files", "pair.HD.mov")}
+	if !slices.Equal(files, want) {
+		t.Fatalf("files = %v, want %v", files, want)
+	}
+	for _, f := range files {
+		vd, err := probe.FFProbe{}.Probe(context.Background(), f)
+		if err != nil || vd.Tone() != probe.SDR {
+			t.Errorf("%s is %v (%v), want SDR", f, vd.Tone(), err)
+		}
+	}
+	if after, _ := os.ReadDir(src); len(after) != len(sources) {
+		t.Errorf("the source folder has %d files, want the original %d", len(after), len(sources))
+	}
+	if n := render(); n != 0 {
+		t.Errorf("a second render ran ffmpeg %d times, want 0", n)
 	}
 }

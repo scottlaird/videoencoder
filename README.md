@@ -200,7 +200,8 @@ videoencoder help    [command]
 ```
 
 - **`videoencoder`** renders. Given a directory, which defaults to the
-  current one, it renders every video defined beneath it. Given
+  current one, it renders every video defined beneath it. If one fails,
+  it goes on to the rest, and fails at the end. Given
   sidecars, it renders those videos. Given media files, it makes a
   one-off video from them, named after the first file.
 - **`videoencoder plan`** renders nothing. It prints each video's
@@ -347,11 +348,62 @@ videos:
     sources: {hdr: hike-hdr.mov, sdr: hike-sdr.mov}
 ```
 
+### A folder of videos
+
+To transform a whole folder with no config per video, name it as the
+`source_dir` of a `videoencoder.yaml`. Every video file directly in it
+(`.mov`, `.mp4`, `.m4v`, `.mkv` or `.mxf`) is then a video, encoded
+with that file's settings. A folder can be the `source_dir` of several
+configs, one for each kind of output:
+
+```
+Videos/
+  Backgrounds/                 # sources, left untouched
+    20261221-canyon1.mov
+    20261221-canyon1-hdr.mov
+  encodes/
+    hyperdeck/videoencoder.yaml
+    plex/videoencoder.yaml
+```
+
+```yaml
+# encodes/hyperdeck/videoencoder.yaml
+source_dir: ../../Backgrounds
+output: files
+outdir: transcodes
+streamdir: files
+encoders:
+  h264: null
+  h265: null
+  av1: null
+  hd:
+    codec: libx264
+    quality: 23
+    args: [-profile:v, main, -level, "4.0", -r, "60", -maxrate, 16M, -bufsize, 32M, -pix_fmt, yuv420p]
+    sdr_only: true             # tone-map a video that's only in HDR
+renditions:
+  hd: {encoder: hd, height: 1080, file: "{name}.HD.mov"}
+```
+
+`videoencoder encodes/hyperdeck` renders whatever is new or changed.
+
+- **Names.** `foo.mov`, `foo-sdr.mov` and `foo-hdr.mov` are one video,
+  `foo`, with sources labeled `main`, `sdr` and `hdr`. Whether a source
+  is encoded as HDR depends on its contents, not its name.
+- **Paths.** The video belongs to the config's directory, so `outdir`,
+  `streamdir`, locks and any `foo.video.yaml` for one video's settings
+  are relative to that, and nothing is written in the source folder.
+- **Skipped files.** A video changed in the last two minutes may still
+  be exporting, so it's left for the next run. So is one with two files
+  for the same source, such as `foo.mov` and `foo.mp4`. Both are logged.
+- **Deleted sources.** Outputs of a source that's gone are kept.
+
 ### Settings
 
 | Key | Meaning |
 |:--|:--|
 | `sources` | Source files by label, such as `sdr` and `hdr`. Sources are encoded in label order, and the first supplies the audio and poster. |
+| `source_dir` | Only in a `videoencoder.yaml`: a folder whose files are each a video; see [A folder of videos](#a-folder-of-videos). |
 | `outdir` | Where renditions and the video's state file go. Default `transcodes/{name}`. |
 | `streamdir` | Where the finished stream goes, or a files output's files. Default `stream/{name}`. |
 | `output` | `stream` (the default) or `files`; see [Files](#files). |

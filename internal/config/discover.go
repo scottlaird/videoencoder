@@ -3,15 +3,21 @@ package config
 import (
 	"fmt"
 	"io/fs"
+	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 )
 
-// Discover finds every video defined under root, either by a
-// "<name>.video.yaml" sidecar or by an entry under "videos:" in a
-// videoencoder.yaml. A video defined both ways is returned once. Hidden
+// Discover finds every video defined under root: by a
+// "<name>.video.yaml" sidecar, by an entry under "videos:" in a
+// videoencoder.yaml, or by files in that videoencoder.yaml's
+// source_dir. A video defined several ways is returned once. One whose
+// files are ambiguous, or changed so recently that they may still be
+// being written, is left out with a warning. Hidden
 // files and directories are skipped, among them the "._" AppleDouble
 // files macOS writes on network and FAT volumes. If root is a sidecar
 // file, it returns just that video.
@@ -33,6 +39,7 @@ func Discover(root string) ([]Video, error) {
 	}
 
 	seen := map[Video]bool{}
+	skip := map[Video]bool{} // by source_dir, whatever else defines them
 	var videos []Video
 	add := func(v Video) {
 		if !seen[v] {
@@ -61,12 +68,34 @@ func Discover(root string) ([]Video, error) {
 			if err != nil {
 				return err
 			}
-			videos := mappingValue(n, "videos")
-			if videos == nil {
-				return nil
+			if videos := mappingValue(n, "videos"); videos != nil {
+				for i := 0; i+1 < len(videos.Content); i += 2 {
+					add(Video{Name: videos.Content[i].Value, Dir: dir})
+				}
 			}
-			for i := 0; i+1 < len(videos.Content); i += 2 {
-				add(Video{Name: videos.Content[i].Value, Dir: dir})
+			if src := sourceDir(n, path); src != "" {
+				found, err := scanSources(src)
+				if err != nil {
+					return fmt.Errorf("%s: %w", path, err)
+				}
+				for _, name := range slices.Sorted(maps.Keys(found)) {
+					s, v := found[name], Video{Name: name, Dir: dir}
+					if s.conflict != nil {
+						slog.Warn("Skipping an ambiguous video", "video", name, "dir", src, "err", s.conflict)
+						skip[v] = true
+						continue
+					}
+					switch settling, err := s.settling(time.Now()); {
+					case err != nil:
+						slog.Warn("Skipping an unreadable video", "video", name, "err", err)
+						skip[v] = true
+					case settling:
+						slog.Warn("Skipping a video that may still be being written", "video", name, "dir", src)
+						skip[v] = true
+					default:
+						add(v)
+					}
+				}
 			}
 		case strings.HasSuffix(name, SidecarSuffix):
 			add(Video{Name: strings.TrimSuffix(name, SidecarSuffix), Dir: dir})
@@ -76,6 +105,7 @@ func Discover(root string) ([]Video, error) {
 	if err != nil {
 		return nil, err
 	}
+	videos = slices.DeleteFunc(videos, func(v Video) bool { return skip[v] })
 	slices.SortFunc(videos, func(a, b Video) int {
 		return strings.Compare(filepath.Join(a.Dir, a.Name), filepath.Join(b.Dir, b.Name))
 	})

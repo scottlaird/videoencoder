@@ -254,15 +254,21 @@ func run(ctx context.Context, o options, d deps) error {
 	for _, it := range its {
 		progress.QueueVideo(ctx, it.video.Name)
 	}
+	// One video's failure, such as an unreadable source, doesn't stop
+	// the others.
+	var errs []error
 	for _, it := range its {
 		progress.StartVideo(ctx, it.video.Name)
 		err := runOne(ctx, o, d, it)
 		progress.FinishVideo(ctx, it.video.Name, err)
 		if err != nil {
-			return fmt.Errorf("%s: %w", it.video.Name, err)
+			errs = append(errs, fmt.Errorf("%s: %w", it.video.Name, err))
+		}
+		if ctx.Err() != nil {
+			break
 		}
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 // runOne does o.mode's work for one video.
