@@ -192,7 +192,7 @@ func (l *Loader) layers(v Video) ([]source, error) {
 			return nil, err
 		}
 		if n != nil {
-			layers = append(layers, source{l.GlobalPath, withoutKey(withoutKey(withoutKey(withoutKey(n, "videos"), "source_dir"), "paths"), "commands")})
+			layers = append(layers, source{l.GlobalPath, withoutKeys(n, "videos", "source_dir", "source_suffixes", "paths", "commands")})
 		}
 	}
 
@@ -212,7 +212,7 @@ func (l *Loader) layers(v Video) ([]source, error) {
 		if mappingValue(n, "commands") != nil {
 			return nil, fmt.Errorf("%s: %s", path, commandsGlobalOnly)
 		}
-		layers = append(layers, source{path, withoutKey(withoutKey(n, "videos"), "source_dir")})
+		layers = append(layers, source{path, withoutKeys(n, "videos", "source_dir", "source_suffixes")})
 		if dir == v.Dir {
 			if s, err := scannedLayer(n, v, path); err != nil {
 				return nil, err
@@ -246,8 +246,10 @@ func (l *Loader) layers(v Video) ([]source, error) {
 		if mappingValue(n, "videos") != nil {
 			return nil, fmt.Errorf("%s: a sidecar can't define videos", sidecar)
 		}
-		if mappingValue(n, "source_dir") != nil {
-			return nil, fmt.Errorf("%s: source_dir belongs in a %s, since it defines many videos", sidecar, ProjectFile)
+		for _, k := range []string{"source_dir", "source_suffixes"} {
+			if mappingValue(n, k) != nil {
+				return nil, fmt.Errorf("%s: %s belongs in a %s, since it defines many videos", sidecar, k, ProjectFile)
+			}
 		}
 		if mappingValue(n, "paths") != nil {
 			return nil, fmt.Errorf("%s: paths: belongs in the global config, since it says where this host mounts each root", sidecar)
@@ -266,6 +268,14 @@ func (l *Loader) layers(v Video) ([]source, error) {
 		layers = append(layers, source{"command line", &o})
 	}
 	return layers, nil
+}
+
+// withoutKeys is withoutKey for several keys.
+func withoutKeys(n *yaml.Node, keys ...string) *yaml.Node {
+	for _, k := range keys {
+		n = withoutKey(n, k)
+	}
+	return n
 }
 
 // sourceDir is the source_dir of the project file at path, as an
@@ -288,7 +298,11 @@ func scannedLayer(project *yaml.Node, v Video, path string) (*yaml.Node, error) 
 	if dir == "" {
 		return nil, nil
 	}
-	videos, err := scanSources(dir)
+	suffixes, err := sourceSuffixes(project, path)
+	if err != nil {
+		return nil, err
+	}
+	videos, err := scanSources(dir, suffixes)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}

@@ -179,8 +179,8 @@ renditions:
 A rendition's `file` is its name under `streamdir`, and its extension
 picks the container. `{name}`, `{name_year}` (the name and year, as
 `hike (2026)`, or just the name without a date), `{rendition}`,
-`{source}`, `{tone}` (`SDR` or `HDR`) and `{height}` are filled in;
-unset, it's `{name}.{rendition}.mp4`. Two
+`{source}`, `{tone}` (`SDR` or `HDR`), `{height}` and `{resolution}`
+(such as `1080p`, `4K` or `8K`) are filled in; unset, it's `{name}.{rendition}.mp4`. Two
 encodes can't share a file, so a video with several sources needs
 `{source}` or `{tone}` in it. Encodes are still built in `outdir` under hashed
 names, and each file in `streamdir` is a hard link to its encode (or a
@@ -218,6 +218,12 @@ renditions:
     quality: 20
     hdr: {quality: 14}
     file: "{name_year}/{name_year} - {tone}.mp4"
+  uhd8k:                       # only made from sources taller than 4K
+    encoder: uhd
+    height: 4320
+    quality: 20
+    hdr: {quality: 14}
+    file: "{name_year}/{name_year} - {resolution} {tone}.mp4"
 ```
 
 ```
@@ -451,15 +457,22 @@ renditions:
 
 `videoencoder encodes/hyperdeck` renders whatever is new or changed.
 
-- **Names.** `foo.mov`, `foo-sdr.mov` and `foo-hdr.mov` are one video,
-  `foo`, with sources labeled `main`, `sdr` and `hdr`. Whether a source
-  is encoded as HDR depends on its contents, not its name.
+- **Names.** `foo.mov`, `foo-hdr.mov` and `foo-hdr-8k.mov` are versions
+  of one video, `foo`, with sources labeled `main`, `hdr` and `hdr-8k`.
+  The suffixes that mark a version are `-sdr`, `-hdr`, `-1080p`, `-4k`,
+  `-6k` and `-8k`, in any order; `source_suffixes` replaces the list.
+  With any other ending, such as `foo-fast.mov`, it's another video.
+  Whether a source is HDR, and its size, depend on its contents, not
+  its name.
 - **Paths.** The video belongs to the config's directory, so `outdir`,
   `streamdir`, locks and any `foo.video.yaml` for one video's settings
   are relative to that, and nothing is written in the source folder.
 - **Skipped files.** A video changed in the last two minutes, or
   still growing, is being exported, so it's left for the next run. So is one with two files
   for the same source, such as `foo.mov` and `foo.mp4`. Both are logged.
+- **Sizes.** With several SDR sources, or several HDR ones, each
+  rendition is made from the smallest that's at least its height, or the
+  largest if none is.
 - **Deleted sources.** Outputs of a source that's gone are kept.
 
 ### Settings
@@ -468,6 +481,7 @@ renditions:
 |:--|:--|
 | `sources` | Source files by label, such as `sdr` and `hdr`. Sources are encoded in label order, and the first supplies the audio and poster. |
 | `source_dir` | Only in a `videoencoder.yaml`: a folder whose files are each a video; see [A folder of videos](#a-folder-of-videos). |
+| `source_suffixes` | Beside a `source_dir`: the endings that mark a file as a version of another, default `[sdr, hdr, 1080p, 4k, 6k, 8k]`. |
 | `outdir` | Where renditions and the video's state file go. Default `transcodes/{name}`. |
 | `streamdir` | Where the finished stream goes, or a files output's files. Default `stream/{name}`. |
 | `output` | `stream` (the default) or `files`; see [Files](#files). |

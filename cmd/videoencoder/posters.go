@@ -12,20 +12,12 @@ import (
 	"github.com/scottlaird/videoencoder/internal/probe"
 )
 
-// toneSources picks the source of each tone: SDR from the first SDR
-// source, or the first HDR one (to be tone-mapped) if there's no SDR
-// source; HDR from the first HDR source, or -1 if there is none.
+// toneSources picks the source of each tone for images and tuning, of
+// those there are the one for 2160p: SDR from an SDR source, or an HDR
+// one (to be tone-mapped) if there's no SDR source; HDR from an HDR
+// source, or -1 if there is none.
 func toneSources(vds []probe.VideoData) (sdr, hdr int) {
-	sdr, hdr = -1, -1
-	for i, vd := range vds {
-		if vd.Tone() == probe.HDR {
-			if hdr < 0 {
-				hdr = i
-			}
-		} else if sdr < 0 {
-			sdr = i
-		}
-	}
+	sdr, hdr = sourceFor(vds, false, 2160), sourceFor(vds, true, 2160)
 	if sdr < 0 {
 		sdr = hdr
 	}

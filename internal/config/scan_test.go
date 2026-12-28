@@ -38,11 +38,16 @@ func TestSplitSourceName(t *testing.T) {
 		{"canyon1-sdr", "canyon1", "sdr"},
 		{"canyon1-hdr", "canyon1", "hdr"},
 		{"bigfour-HDR", "bigfour", "hdr"},
-		{"canyon1-hdr-8k", "canyon1-hdr-8k", "main"},
+		{"canyon1-hdr-8k", "canyon1", "hdr-8k"},
+		{"canyon1-8K-HDR", "canyon1", "hdr-8k"},
+		{"marsh-8k", "marsh", "8k"},
+		{"snow-fast-8k", "snow-fast", "8k"},
+		{"snow-hdr-fast", "snow-hdr-fast", "main"},
+		{"snow-hdr-hdr", "snow-hdr", "hdr"},
 		{"canyonhdr", "canyonhdr", "main"},
 		{"-hdr", "-hdr", "main"},
 	} {
-		if name, label := splitSourceName(tc.stem); name != tc.name || label != tc.label {
+		if name, label := splitSourceName(tc.stem, DefaultSourceSuffixes); name != tc.name || label != tc.label {
 			t.Errorf("splitSourceName(%q) = %q, %q, want %q, %q", tc.stem, name, label, tc.name, tc.label)
 		}
 	}
@@ -161,5 +166,38 @@ func TestSourceDirErrors(t *testing.T) {
 	write(t, filepath.Join(dir, "v"+SidecarSuffix), "sources: {main: v.mov}\nsource_dir: x\n")
 	if _, err := (&Loader{}).Load(Video{Name: "v", Dir: dir}); err == nil || !strings.Contains(err.Error(), "source_dir belongs in") {
 		t.Errorf("Load() with source_dir in a sidecar = %v", err)
+	}
+}
+
+func TestSourceSuffixes(t *testing.T) {
+	root := t.TempDir()
+	writeSources(t, filepath.Join(root, "src"), "a.mov", "a-hdr-8k.mov", "a-Proxy.mov")
+	for _, tc := range []struct {
+		setting string
+		want    []string
+	}{
+		{"", []string{"a", "a-Proxy"}},
+		{"source_suffixes: [hdr, 8K, proxy]\n", []string{"a"}},
+		{"source_suffixes: []\n", []string{"a", "a-Proxy", "a-hdr-8k"}},
+	} {
+		enc := filepath.Join(root, "enc")
+		write(t, filepath.Join(enc, ProjectFile), "source_dir: ../src\n"+tc.setting)
+		videos, err := Discover(enc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := names(videos); !slices.Equal(got, tc.want) {
+			t.Errorf("with %q, Discover() = %v, want %v", tc.setting, got, tc.want)
+		}
+		if len(tc.want) != 1 {
+			continue
+		}
+		r, err := (&Loader{}).Load(videos[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, want := r.SourceLabels(), []string{"hdr-8k", "main", "proxy"}; !slices.Equal(got, want) {
+			t.Errorf("sources = %v, want %v", got, want)
+		}
 	}
 }

@@ -74,7 +74,11 @@ func Discover(root string) ([]Video, error) {
 				}
 			}
 			if src := sourceDir(n, path); src != "" {
-				found, err := scanSources(src)
+				suffixes, err := sourceSuffixes(n, path)
+				if err != nil {
+					return err
+				}
+				found, err := scanSources(src, suffixes)
 				if err != nil {
 					return fmt.Errorf("%s: %w", path, err)
 				}

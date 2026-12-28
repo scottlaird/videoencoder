@@ -475,3 +475,14 @@ func TestFilesTarget(t *testing.T) {
 		}
 	}
 }
+
+func TestResolution(t *testing.T) {
+	for _, tc := range []struct {
+		w, h uint64
+		want string
+	}{{1920, 1080, "1080p"}, {3840, 2160, "4K"}, {4096, 2160, "4K"}, {5888, 3312, "6K"}, {7680, 4320, "8K"}} {
+		if got := resolution(tc.w, tc.h); got != tc.want {
+			t.Errorf("resolution(%d, %d) = %q, want %q", tc.w, tc.h, got, tc.want)
+		}
+	}
+}

@@ -54,7 +54,17 @@ type Target struct {
 // FileFor is t's File for an encode, in tone, of the source labeled
 // source.
 func (t *Target) FileFor(source string, tone probe.Tone) string {
-	return strings.NewReplacer("{rendition}", t.Name, "{source}", source, "{tone}", string(tone), "{height}", strconv.FormatUint(t.Height, 10)).Replace(t.File)
+	return strings.NewReplacer("{rendition}", t.Name, "{source}", source, "{tone}", string(tone), "{height}", strconv.FormatUint(t.Height, 10),
+		"{resolution}", resolution(t.Width, t.Height)).Replace(t.File)
+}
+
+// resolution is the everyday name of a video's size, such as "8K",
+// "4K" or "1080p".
+func resolution(w, h uint64) string {
+	if w < 3000 {
+		return fmt.Sprintf("%dp", h)
+	}
+	return fmt.Sprintf("%.0fK", float64(w)/960)
 }
 
 // ForHDR returns t as it encodes an HDR source to HDR, with its HDR

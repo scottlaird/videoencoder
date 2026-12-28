@@ -74,6 +74,10 @@ type layer struct {
 	// are each a video of the project file's directory; see
 	// scanSources.
 	SourceDir string `yaml:"source_dir"`
+	// SourceSuffixes, beside a SourceDir, are the endings, without their
+	// dashes, that mark a file as a version of another. Unset means
+	// DefaultSourceSuffixes.
+	SourceSuffixes []string `yaml:"source_suffixes"`
 	// Paths is read only from the global config, by LoadPaths, and
 	// Commands by LoadCommands.
 	Paths    Paths    `yaml:"paths"`
@@ -318,8 +322,8 @@ type Rendition struct {
 	// File is the name of the rendition's file in a files output,
 	// relative to streamdir. Its extension picks the container, and
 	// {name}, {name_year} (the name and, if it's known, the year, as
-	// "hike (2026)"), {rendition}, {source}, {tone} (SDR or HDR) and
-	// {height} are filled in; unset means DefaultFile.
+	// "hike (2026)"), {rendition}, {source}, {tone} (SDR or HDR),
+	// {height} and {resolution} (as 1080p, 4K or 8K) are filled in; unset means DefaultFile.
 	File string `yaml:"file"`
 }
 
@@ -344,8 +348,8 @@ func validateFile(f string) error {
 		return nil
 	}
 	for _, m := range fileFields.FindAllString(f, -1) {
-		if !slices.Contains([]string{"{name}", "{name_year}", "{rendition}", "{source}", "{tone}", "{height}"}, m) {
-			return fmt.Errorf("file %q: unknown field %s (want {name}, {name_year}, {rendition}, {source}, {tone} or {height})", f, m)
+		if !slices.Contains([]string{"{name}", "{name_year}", "{rendition}", "{source}", "{tone}", "{height}", "{resolution}"}, m) {
+			return fmt.Errorf("file %q: unknown field %s (want {name}, {name_year}, {rendition}, {source}, {tone}, {height} or {resolution})", f, m)
 		}
 	}
 	clean := filepath.ToSlash(filepath.Clean(f))
