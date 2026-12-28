@@ -261,7 +261,7 @@ func renderPipeline(ctx context.Context, r *config.Resolved, d deps, p *config.P
 			return fmt.Errorf("stage %s: packaging: %w", st.stage.Name, err)
 		}
 		if publishing && st.stage.Publishes() {
-			return publishTask(ctx, r, o.prune, "publish "+st.stage.Name)
+			return publishTask(ctx, r, d.after, o.prune, "publish "+st.stage.Name)
 		}
 		return nil
 	}

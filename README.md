@@ -880,7 +880,7 @@ publish:
     www:     {dir: /srv/www/videos/{name}}
     plex:    {link: /space/plex/Backgrounds}
     seaweed: {s3: {bucket: video, prefix: "{name}/"}}
-    deck1:   {command: {name: hyperdeck, params: {host: hyperdeck1, path: /sd1/}}}
+    deck1:   {command: {name: hyperdeck, once: true, params: {host: hyperdeck1, path: /sd1/}}}
 ```
 
 - **What's uploaded.** Only new or changed files. Manifests go last,
@@ -910,8 +910,11 @@ choose a program for the master to run.
 ```yaml
 commands:
   hyperdeck:
-    argv: [lftp, -e, 'mirror -c -e -I "*.HD.mov" -R {dir}/ {path};quit;', "{host}"]
+    argv: [lftp, -e, 'set net:max-retries 2;set net:timeout 10;mirror -c -e -I "*.HD.mov" -R {dir}/ {path};quit;', "{host}"]
 ```
+
+(Without the `set` commands, lftp would keep trying a deck that's off
+for hours.)
 
 In `argv`:
 
@@ -928,6 +931,14 @@ with no shell. If it exits non-zero, its last lines of output go in the
 error. A render checks that every command target names a command this
 host has, with its parameters, before it encodes anything. `--prune`
 doesn't apply to commands.
+
+By default a command runs after each video. One that copies the whole
+`streamdir`, like `hyperdeck` above, only needs to run once: with
+`once: true` on the target, it waits for the last video of the run.
+Videos with the same command, parameters and `streamdir` share one
+run of it. It runs even if some videos failed, for the ones that
+didn't, and if one target's command fails, the others still run. A
+command that uses `{name}` or `{files}` can't be run once.
 
 ## Cluster (in progress)
 

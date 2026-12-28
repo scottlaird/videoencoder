@@ -300,3 +300,73 @@ renditions:
 		t.Errorf("a second render ran ffmpeg %d times, want 0", n)
 	}
 }
+
+// Commands with once run after the last video, one time per distinct
+// command, whatever fails: a video, or another command. Every file is
+// there by then, even with a pipeline, whose stages each publish.
+func TestDeliveryOnce(t *testing.T) {
+	requireTools(t, "ffmpeg", "ffprobe")
+	for _, pipeline := range []string{"", "pipelines: {default: {stages: [{name: first}, {name: second}]}}"} {
+		root := t.TempDir()
+		src, enc := filepath.Join(root, "src"), filepath.Join(root, "enc")
+		log, global := filepath.Join(root, "log"), filepath.Join(root, "config.yaml")
+		writeAll := func(files map[string]string) {
+			t.Helper()
+			for p, s := range files {
+				if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(p, []byte(s), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		writeAll(map[string]string{
+			filepath.Join(src, "broken.mov"): "not a movie",
+			global: `
+commands:
+  mirror: {argv: [/bin/sh, -c, 'echo {host} $(ls {dir}) >> ` + log + `; test {host} != off']}
+`,
+			filepath.Join(enc, "videoencoder.yaml"): `
+source_dir: ../src
+output: files
+outdir: transcodes
+streamdir: files
+encoders: {h264: null, h265: null, av1: null, hd: {codec: libx264, args: [-pix_fmt, yuv420p]}}
+renditions: {hd: {encoder: hd, height: 120, file: "{name}.mov"}}
+` + pipeline + `
+publish:
+  to: [off, deck, same]
+  targets:
+    off: {command: {name: mirror, once: true, params: {host: "off"}}}
+    deck: {command: {name: mirror, once: true, params: {host: deck}}}
+    same: {command: {name: mirror, once: true, params: {host: deck}}}
+`,
+		})
+		makeClip(t, filepath.Join(src, "a.mov"))
+		makeClip(t, filepath.Join(src, "z.mov"))
+		old := time.Now().Add(-48 * time.Hour)
+		for _, f := range []string{"a", "broken", "z"} {
+			if err := os.Chtimes(filepath.Join(src, f+".mov"), old, old); err != nil {
+				t.Fatal(err)
+			}
+		}
+		o, err := parseArgs([]string{"--config", global, enc}, io.Discard)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d, _ := testDeps(io.Discard)
+		rec := &recorder{}
+		err = run(progress.WithReporter(context.Background(), rec), o, d)
+		if err == nil || !strings.Contains(err.Error(), "broken") || !strings.Contains(err.Error(), `publish target "off"`) {
+			t.Errorf("run() = %v, want errors for the broken video and the off target", err)
+		}
+		got, _ := os.ReadFile(log)
+		if want := "off a.mov z.mov\ndeck a.mov z.mov\n"; string(got) != want {
+			t.Errorf("with %q, the commands logged\n%swant\n%s", pipeline, got, want)
+		}
+		if n := len(rec.state(allVideos).Tasks); n != 2 {
+			t.Errorf("reported %d deliveries, want 2", n)
+		}
+	}
+}
