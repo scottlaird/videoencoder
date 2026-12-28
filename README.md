@@ -151,8 +151,8 @@ file, and its name, alone. This makes CDN caching easier.
 
 With `output: files`, a video becomes one file per rendition instead,
 for things that play files rather than streams, such as a HyperDeck or
-Plex. There's no packaging, no posters or thumbnails, and no separate
-audio: each file carries the source's audio, encoded with its
+Plex. There's no packaging, no posters (unless `library` asks for
+them) or thumbnails, and no separate audio: each file carries the source's audio, encoded with its
 encoder's `audio_args` (`[-c:a, aac, -b:a, 192k]` if unset). Keyframes
 aren't forced at segment boundaries, since a file isn't segmented.
 
@@ -177,10 +177,12 @@ renditions:
 ```
 
 A rendition's `file` is its name under `streamdir`, and its extension
-picks the container. `{name}`, `{rendition}`, `{source}` and
-`{height}` are filled in; unset, it's `{name}.{rendition}.mp4`. Two
+picks the container. `{name}`, `{name_year}` (the name and year, as
+`hike (2026)`, or just the name without a date), `{rendition}`,
+`{source}`, `{tone}` (`SDR` or `HDR`) and `{height}` are filled in;
+unset, it's `{name}.{rendition}.mp4`. Two
 encodes can't share a file, so a video with several sources needs
-`{source}` in it. Encodes are still built in `outdir` under hashed
+`{source}` or `{tone}` in it. Encodes are still built in `outdir` under hashed
 names, and each file in `streamdir` is a hard link to its encode (or a
 copy, across filesystems). So renaming a file moves it without
 encoding again, and a file whose rendition is removed or renamed is
@@ -188,6 +190,68 @@ deleted. Publishing copies the files as it copies a stream. In a
 pipeline, a file is a slot: stages that make the same file compete for
 it, and the preferred stage's encode wins. `keep: all` is for streams
 only.
+
+### Plex
+
+Plex shows a folder with several files as one item with several
+versions, so a video's SDR and HDR files belong in one folder of its
+own. `library` adds what Plex needs to show it well:
+
+```yaml
+source_dir: ../../Backgrounds
+output: files
+outdir: transcodes
+streamdir: files
+library: {nfo: true, artwork: true}
+metadata: {director: Your Name}  # for every video
+encoders:
+  h264: null
+  h265: null
+  av1: null
+  uhd:
+    codec: libx265
+    args: [-preset, fast, -pix_fmt, yuv420p10le, -tag:v, hvc1]
+renditions:
+  uhd:
+    encoder: uhd
+    height: 2160
+    quality: 20
+    hdr: {quality: 14}
+    file: "{name_year}/{name_year} - {tone}.mp4"
+```
+
+```
+files/20261221-canyon1 (2026)/
+  20261221-canyon1 (2026) - HDR.mp4
+  20261221-canyon1 (2026) - HDR.jpg
+  20261221-canyon1 (2026) - SDR.mp4
+  20261221-canyon1 (2026) - SDR.jpg
+  background.jpg
+  movie.nfo
+  poster.jpg
+```
+
+- **Which version plays.** Plex tends to pick the one with the highest
+  bitrate, so give HDR a better `quality` than SDR. videoencoder warns
+  if a video's HDR file still comes out no larger.
+- **Images.** They're SDR, taken at `poster.offset` from the SDR source,
+  or tone-mapped if there's only an HDR one. Each file has a poster,
+  since otherwise Plex may use a washed-out frame of an HDR file.
+- **Metadata.** The title and date come from a name such as
+  `20261221-canyon1`. For more, put a `metadata.yaml` in the source
+  folder. Changing it rewrites the NFOs without encoding anything:
+
+  ```yaml
+  20261221-canyon1:
+    title: Canyon in the snow
+    tagline: A quiet morning
+    plot: Snow falling into the canyon.
+    tags: [canyon, snow]
+  frogs: {date: 2025-06-01}
+  ```
+
+  A video's `metadata` can also go in its config, like any setting.
+  Tags are written as both `<genre>`, which Plex shows, and `<tag>`.
 
 ## Commands
 
@@ -413,6 +477,8 @@ renditions:
 | `encoders` | The ladder's encoder slots by name, described below. |
 | `renditions` | The ladder, described below. |
 | `tune` | How `videoencoder tune` works: `target_vmaf` (default 95), `ranges` (`[{start: 0s, duration: 8s}]`), `anchors` (2), `jobs` (anchor searches run at once; default 0, one per eight CPU threads), `vmaf_model` and `vmaf_model_2160`, and `hdr` with HDR renditions' `target_vmaf`, `vmaf_model` and `vmaf_model_2160` (see below). |
+| `metadata` | What the video is: `title`, `date`, `tagline`, `plot`, `tags`, `director` and `credits`; see [Plex](#plex). |
+| `library` | For a files output with a folder per video, `nfo` and `artwork` add what media servers use; see [Plex](#plex). |
 | `poster` | `offset`, `widths`, `formats` (`avif`, `jpg`, `webp`), `gainmap_formats`, and `hdr` for plain PQ HDR posters. |
 | `thumbnails` | `enabled`, `interval` in seconds, `height`, and `columns` × `rows` per tile. |
 | `publish` | `to` and `targets`; see [Publishing](#publishing). |

@@ -387,6 +387,13 @@ func (b *built) all() []*ffmpeg.Job {
 	return js
 }
 
+// describePosters says what each of b's posters is, for plan output.
+func (b *built) describePosters() {
+	for _, p := range b.posters {
+		b.desc[p.Job] = fmt.Sprintf("%s %dx%d from %s", p.Job.Slot, p.Width, p.Height, p.Source)
+	}
+}
+
 func prepare(ctx context.Context, r *config.Resolved, d deps) (*built, error) {
 	b := &built{desc: map[*ffmpeg.Job]string{}}
 	for _, label := range r.SourceLabels() {
@@ -412,7 +419,11 @@ func prepare(ctx context.Context, r *config.Resolved, d deps) (*built, error) {
 	var err error
 	if r.Output == config.OutputFiles {
 		// A files output's encodes carry their own audio, and it has no
-		// posters or thumbnails.
+		// thumbnails, nor any images but a library's.
+		if r.Library.Artwork {
+			b.posters = artwork(r, b.sources, b.vds)
+			b.describePosters()
+		}
 		b.manifest, err = state.Load(r.Outdir, r.Name)
 		return b, err
 	}
@@ -423,9 +434,7 @@ func prepare(ctx context.Context, r *config.Resolved, d deps) (*built, error) {
 	if err := checkGainMapTools(b.gainmaps); err != nil {
 		return nil, err
 	}
-	for _, p := range b.posters {
-		b.desc[p.Job] = fmt.Sprintf("%s %dx%d from %s", p.Job.Slot, p.Width, p.Height, p.Source)
-	}
+	b.describePosters()
 	if r.Thumbnails.Enabled {
 		// Seek thumbnails are SDR, so take them from the SDR source.
 		sdr, _ := toneSources(b.vds)
@@ -475,18 +484,23 @@ func (b *built) addRenditions(r *config.Resolved, prefix string, accepts func(st
 			if toneMap {
 				desc += " tone-mapped"
 			}
+			tone := probe.SDR
+			if hdr && !toneMap {
+				tone = probe.HDR
+			}
 			info := rendition{
 				source: i,
+				tone:   tone,
 				slot:   fmt.Sprintf("%s/%s-%d", src.Label, t.EncoderName, t.Height),
 				keep:   r.Renditions[t.Name] != nil && r.Renditions[t.Name].Keep == config.KeepAll,
 			}
 			if t.File != "" {
 				// A file is its own slot: stages that make the same
 				// file compete for it.
-				info.file = t.FileFor(src.Label)
+				info.file = t.FileFor(src.Label, tone)
 				info.slot = info.file
 				if other, ok := files[info.file]; ok {
-					return fmt.Errorf("%s and %s would both be %s; give their renditions different file: names, say with {source} or {height}", other, j.Slot, info.file)
+					return fmt.Errorf("%s and %s would both be %s; give their renditions different file: names, say with {source}, {tone} or {height}", other, j.Slot, info.file)
 				}
 				files[info.file] = j.Slot
 				desc += " as " + info.file
@@ -507,6 +521,7 @@ func (b *built) addRenditions(r *config.Resolved, prefix string, accepts func(st
 // output, the slot is the file's name.
 type rendition struct {
 	source int
+	tone   probe.Tone // of the encode, once any tone mapping is done
 	slot   string
 	keep   bool
 	file   string // in a files output, its name in streamdir
@@ -647,7 +662,7 @@ func render(ctx context.Context, r *config.Resolved, d deps, rebuild, only strin
 		steps = append(steps, "audio")
 	}
 	isFiles := r.Output == config.OutputFiles
-	if !isFiles {
+	if len(b.posters) > 0 {
 		steps = append(steps, "posters")
 	}
 	if len(b.gainmaps) > 0 {
@@ -698,7 +713,7 @@ func render(ctx context.Context, r *config.Resolved, d deps, rebuild, only strin
 			return nil
 		})
 	}
-	if !isFiles {
+	if len(b.posters) > 0 {
 		work = append(work, func() error {
 			if err := step(ctx, r.Name, "posters", func() error { return runPosters(ctx, d, b, rebuild) }); err != nil {
 				return fmt.Errorf("making posters: %w", err)
@@ -725,10 +740,10 @@ func render(ctx context.Context, r *config.Resolved, d deps, rebuild, only strin
 		var placed []placement
 		for _, js := range b.perSource {
 			for _, j := range js {
-				placed = append(placed, placement{j, b.info[j].file})
+				placed = append(placed, placement{j, b.info[j]})
 			}
 		}
-		if files, err = stepFiles(ctx, r, b.sources, placed); err != nil {
+		if files, err = stepFiles(ctx, r, b, placed); err != nil {
 			return err
 		}
 		mpd = r.Streamdir

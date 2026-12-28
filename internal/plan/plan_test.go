@@ -460,7 +460,7 @@ func TestFilesTarget(t *testing.T) {
 		var want string
 		switch tg.Name {
 		case "hd":
-			if got := tg.FileFor("main"); got != "v.hd-1080.main.mov" {
+			if got := tg.FileFor("main", probe.SDR); got != "v.hd-1080.main.mov" {
 				t.Errorf("hd FileFor = %q", got)
 			}
 			want = "-vf scale=1920:1080:flags=lanczos -c:v libx264 -crf 23 -c:a aac -b:a 192k"

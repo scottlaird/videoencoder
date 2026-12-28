@@ -1,8 +1,10 @@
 package config
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -112,6 +114,10 @@ func finish(v Video, merged *yaml.Node, deleted map[string]bool) (*Resolved, err
 	// The presets are folded into the encoders that use them, so
 	// showing them again would only be noise.
 	r.Merged = withoutKey(merged, "presets")
+	if err := r.checkLibrary(); err != nil {
+		return nil, fmt.Errorf("video %s in %s: %w", v.Name, v.Dir, err)
+	}
+	r.Metadata.fillFrom(v.Name)
 	r.resolvePaths()
 	if err := r.Validate(); err != nil {
 		return nil, fmt.Errorf("video %s in %s: %w", v.Name, v.Dir, err)
@@ -213,6 +219,15 @@ func (l *Loader) layers(v Video) ([]source, error) {
 			} else if s != nil {
 				layers = append(layers, source{path + " source_dir", s})
 			}
+			if src := sourceDir(n, path); src != "" {
+				m, err := metadataLayer(src, v.Name)
+				if err != nil {
+					return nil, err
+				}
+				if m != nil {
+					layers = append(layers, source{filepath.Join(src, MetadataFile), m})
+				}
+			}
 			if entry, err = videoEntry(n, v.Name, path); err != nil {
 				return nil, err
 			}
@@ -311,6 +326,19 @@ func videoEntry(project *yaml.Node, name, path string) (*yaml.Node, error) {
 	return e, nil
 }
 
+// loadMapping parses a YAML file whose top level is a mapping. A
+// missing or empty file is (nil, nil).
+func loadMapping(path string) (*yaml.Node, error) {
+	data, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return parseMapping(data, path)
+}
+
 // loadLayerFile parses and checks one config file. A missing or empty
 // file is (nil, nil).
 func loadLayerFile(path string) (*yaml.Node, error) {
@@ -326,8 +354,36 @@ func loadLayerFile(path string) (*yaml.Node, error) {
 
 // parseLayer parses data as a config layer, rejecting unknown keys.
 func parseLayer(data []byte, label string) (*yaml.Node, error) {
+	n, err := parseMapping(data, label)
+	if err != nil || n == nil {
+		return nil, err
+	}
+	var l layer
+	if err := n.Load(&l, yaml.WithKnownFields()); err != nil {
+		return nil, fmt.Errorf("%s: %w", label, err)
+	}
+	return n, nil
+}
+
+// parseMapping parses data as a YAML mapping, or nil if it's empty.
+func parseMapping(data []byte, label string) (*yaml.Node, error) {
 	var doc yaml.Node
-	if err := yaml.Load(data, &doc); err != nil {
+	l, err := yaml.NewLoader(bytes.NewReader(data))
+	if err == nil {
+		err = l.Load(&doc)
+	}
+	if errors.Is(err, io.EOF) { // no document at all, or only comments
+		return nil, nil
+	}
+	if err == nil {
+		var more yaml.Node
+		if e := l.Load(&more); e == nil {
+			err = errors.New("has more than one YAML document")
+		} else if !errors.Is(e, io.EOF) {
+			err = e
+		}
+	}
+	if err != nil {
 		return nil, fmt.Errorf("%s: %w", label, err)
 	}
 	if doc.Kind == 0 || len(doc.Content) == 0 || isNull(doc.Content[0]) {
@@ -336,10 +392,6 @@ func parseLayer(data []byte, label string) (*yaml.Node, error) {
 	n := doc.Content[0]
 	if n.Kind != yaml.MappingNode {
 		return nil, fmt.Errorf("%s: top level must be a mapping", label)
-	}
-	var l layer
-	if err := n.Load(&l, yaml.WithKnownFields()); err != nil {
-		return nil, fmt.Errorf("%s: %w", label, err)
 	}
 	return n, nil
 }
@@ -389,7 +441,11 @@ func (r *Resolved) resolvePaths() {
 		if rd.File == "" && r.Output == OutputFiles {
 			rd.File = DefaultFile
 		}
-		rd.File = strings.ReplaceAll(rd.File, "{name}", r.Name)
+		nameYear := r.Name
+		if y := r.Metadata.Year(); y != "" {
+			nameYear += " (" + y + ")"
+		}
+		rd.File = strings.NewReplacer("{name}", r.Name, "{name_year}", nameYear).Replace(rd.File)
 	}
 	for _, t := range r.Publish.Targets {
 		if t == nil {
