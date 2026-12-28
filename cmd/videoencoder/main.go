@@ -259,23 +259,54 @@ func run(ctx context.Context, o options, d deps) error {
 	}
 	// One video's failure, such as an unreadable source, doesn't stop
 	// the others.
-	var errs []error
 	d.after = &deliveries{}
-	for _, it := range its {
+	atOnce := 1
+	if d.cluster != nil {
+		atOnce = clusterVideos
+	}
+	errs := eachVideo(ctx, its, atOnce, func(it item) error {
 		progress.StartVideo(ctx, it.video.Name)
 		err := runOne(ctx, o, d, it)
 		progress.FinishVideo(ctx, it.video.Name, err)
 		if err != nil {
-			errs = append(errs, fmt.Errorf("%s: %w", it.video.Name, err))
+			return fmt.Errorf("%s: %w", it.video.Name, err)
 		}
-		if ctx.Err() != nil {
-			return errors.Join(errs...)
-		}
+		return nil
+	})
+	if ctx.Err() != nil {
+		return errors.Join(errs...)
 	}
 	if err := d.after.run(ctx); err != nil {
 		errs = append(errs, err)
 	}
 	return errors.Join(errs...)
+}
+
+// clusterVideos is how many of a goal's videos are worked on at once.
+// It's meant to be more than the workers can run, so that the master's
+// queue always has something for one that's free; the queue is first in,
+// first out, so the earlier videos still finish first.
+const clusterVideos = 24
+
+// eachVideo calls f for each of its, in order, atOnce of them at a time,
+// and returns their errors in the same order. It starts no more once ctx
+// is done.
+func eachVideo(ctx context.Context, its []item, atOnce int, f func(item) error) []error {
+	errs := make([]error, len(its))
+	slots := make(chan struct{}, atOnce)
+	var wg sync.WaitGroup
+	for i, it := range its {
+		slots <- struct{}{}
+		if ctx.Err() != nil {
+			break
+		}
+		wg.Go(func() {
+			defer func() { <-slots }()
+			errs[i] = f(it)
+		})
+	}
+	wg.Wait()
+	return errs
 }
 
 // runOne does o.mode's work for one video.

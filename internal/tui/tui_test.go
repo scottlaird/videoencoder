@@ -212,3 +212,29 @@ func TestPruneLogs(t *testing.T) {
 		t.Errorf("after pruning: %q, want %q", got, want)
 	}
 }
+
+// Videos waiting for a worker don't crowd out the ones being encoded.
+func TestTaskLinesManyVideos(t *testing.T) {
+	video := func(name string, waiting bool) progress.Video {
+		return progress.Video{Name: name, Status: progress.Running, Tasks: []progress.Task{
+			{Name: "main/uhd", Status: progress.Running, State: progress.State{Waiting: waiting}},
+			{Name: "files", Status: progress.Queued},
+		}}
+	}
+	s := screen{videos: []progress.Video{video("waits", true), video("runs", false), video("waits-too", true)}}
+	out := strings.Join(taskLines(s, styles{}, 10), "\n")
+	if !strings.Contains(out, "main/uhd") || strings.Contains(out, "waits") {
+		t.Errorf("task lines aren't just the running video's:\n%s", out)
+	}
+	s.videos = s.videos[:1]
+	if out := strings.Join(taskLines(s, styles{}, 10), "\n"); !strings.Contains(out, "main/uhd") {
+		t.Errorf("with every video waiting, no tasks are shown:\n%s", out)
+	}
+	s.videos = nil
+	for range 20 {
+		s.videos = append(s.videos, video("runs", false))
+	}
+	if n := len(taskLines(s, styles{}, 10)); n > 10 {
+		t.Errorf("20 videos took %d lines, want at most 10", n)
+	}
+}

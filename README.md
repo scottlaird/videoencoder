@@ -1210,6 +1210,12 @@ those heights is raised to cover what it used. What's learned is kept
 in `learned.json` in the goal directory, and shown by
 `videoencoder workers` and the status page.
 
+A goal works on up to 24 videos at once, so with several workers a
+folder of videos is spread across them. How many are really encoding
+depends on what the workers have room for: the rest wait in the queue,
+earlier videos first. Videos that are only waiting are listed as still
+to come.
+
 In a cluster, a video's work runs at once rather than in turn: each
 source's encodes, the audio and the posters are separate tasks, and
 take as many workers as are free. Packaging still waits for them all.

@@ -80,10 +80,17 @@ func (r *goalRun) summary() api.GoalSummary {
 	vs := r.tracker.Snapshot()
 	s := api.GoalSummary{Goal: g}
 	s.Finished, s.Total = progress.Counts(vs)
+	var current []string
 	for _, v := range vs {
-		if v.Status == progress.Running {
-			s.Current = v.Name
+		if v.Status == progress.Running && !v.Waiting() {
+			current = append(current, v.Name)
 		}
+	}
+	if len(current) > 0 {
+		s.Current = current[0]
+	}
+	if n := len(current) - 1; n > 0 {
+		s.Current += fmt.Sprintf(" and %d more", n)
 	}
 	return s
 }

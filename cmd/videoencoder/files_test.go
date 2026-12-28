@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/scottlaird/videoencoder/internal/cluster/master"
 	"github.com/scottlaird/videoencoder/internal/probe"
 	"github.com/scottlaird/videoencoder/internal/progress"
 )
@@ -368,5 +369,58 @@ publish:
 		if n := len(rec.state(allVideos).Tasks); n != 2 {
 			t.Errorf("reported %d deliveries, want 2", n)
 		}
+	}
+}
+
+// wholeSplit is a splitter that never splits.
+type wholeSplit struct{}
+
+func (wholeSplit) Split(ctx context.Context, s master.Stage) [][]int {
+	all := make([]int, len(s.Outputs))
+	for i := range all {
+		all[i] = i
+	}
+	return [][]int{all}
+}
+
+// On a cluster, a folder's videos render at once, sharing an outdir and
+// streamdir.
+func TestFilesAtOnce(t *testing.T) {
+	requireTools(t, "ffmpeg", "ffprobe")
+	root := t.TempDir()
+	src, enc := filepath.Join(root, "src"), filepath.Join(root, "enc")
+	for _, d := range []string{src, enc} {
+		if err := os.Mkdir(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	old := time.Now().Add(-48 * time.Hour)
+	var want []string
+	for i, n := range []string{"a", "b", "c", "d"} {
+		clip := filepath.Join(src, n+".mov")
+		makeClip(t, clip)
+		// Alike but for this, they'd be one source, with one encode.
+		mtime := old.Add(time.Duration(i) * time.Minute)
+		if err := os.Chtimes(clip, mtime, mtime); err != nil {
+			t.Fatal(err)
+		}
+		want = append(want, "HD/"+n+".mov")
+	}
+	config := strings.NewReplacer("sources: {main: clip.mov}", "source_dir: ../src\noutdir: transcodes",
+		"{name}.HD.mov", "HD/{name}.mov", "  small: {encoder: h264, height: 120}\n", "").Replace(filesVideo)
+	if err := os.WriteFile(filepath.Join(enc, "videoencoder.yaml"), []byte(config), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	o, err := parseArgs([]string{"--config", "", enc}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, _ := testDeps(io.Discard)
+	d.cluster = wholeSplit{}
+	if err := run(context.Background(), o, d); err != nil {
+		t.Fatalf("render: %v", err)
+	}
+	if got := tree(t, filepath.Join(enc, "Hyperdeck")); !slices.Equal(got, want) {
+		t.Errorf("files = %v, want %v", got, want)
 	}
 }
