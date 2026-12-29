@@ -96,6 +96,7 @@ type movieNFO struct {
 	Premiered string   `xml:"premiered,omitempty"`
 	Year      string   `xml:"year,omitempty"`
 	Genres    []string `xml:"genre"`
+	Country   string   `xml:"country,omitempty"`
 	Tags      []string `xml:"tag"`
 	Director  string   `xml:"director,omitempty"`
 	Credits   string   `xml:"credits,omitempty"`
@@ -108,13 +109,18 @@ type nfoID struct {
 	Value   string `xml:",chardata"`
 }
 
-// nfo is r's metadata as a movie.nfo. Tags are written both as genres,
-// which Plex shows and filters by, and as tags, which Kodi does.
+// nfo is r's metadata as a movie.nfo. Its labels are written both as
+// genres, which Plex shows and filters by, and as tags, which Kodi does.
+// The format has nowhere for a location but the end of the plot.
 func nfo(r *config.Resolved) ([]byte, error) {
 	m := r.Metadata
+	labels, plot := m.Labels(), m.Plot
+	if at := m.Location(); at != "" {
+		plot = strings.TrimLeft(strings.TrimSpace(plot)+"\n\n"+at, "\n")
+	}
 	b, err := xml.MarshalIndent(movieNFO{
-		Title: m.Title, SortTitle: r.Name, Tagline: m.Tagline, Plot: m.Plot,
-		Premiered: string(m.Date), Year: m.Year(), Genres: m.Tags, Tags: m.Tags,
+		Title: m.Title, SortTitle: r.Name, Tagline: m.Tagline, Plot: plot,
+		Premiered: string(m.Date), Year: m.Year(), Genres: labels, Tags: labels, Country: m.Country,
 		Director: m.Director, Credits: m.Credits,
 		ID: nfoID{Type: "videoencoder", Default: true, Value: filepath.Base(r.Dir) + "-" + r.Name},
 	}, "", "  ")
