@@ -15,6 +15,8 @@ import (
 
 // VideoData describes the first real video stream of a file.
 type VideoData struct {
+	// Codec is ffmpeg's name for the video's codec, such as "hevc".
+	Codec          string
 	Width, Height  uint64
 	FPS            float64
 	ColorTransfer  string
@@ -86,6 +88,7 @@ func fromStreams(filename string, streams []*ffprobe.Stream) (VideoData, error) 
 			return VideoData{}, fmt.Errorf("probing %q: %w", filename, err)
 		}
 		return VideoData{
+			Codec:          s.CodecName,
 			Width:          uint64(s.Width),
 			Height:         uint64(s.Height),
 			FPS:            fps,

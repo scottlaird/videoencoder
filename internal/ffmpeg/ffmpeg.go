@@ -106,6 +106,10 @@ type Job struct {
 	// Base is the shared part of the command, including the input:
 	// "ffmpeg ... -i input". Jobs batched together must have equal Base.
 	Base []string
+	// InputArgs are the options in Base that go before the input and
+	// apply to this kind of job alone, such as decoding on a GPU. They're
+	// here for callers that run the job's Args on another input.
+	InputArgs []string
 	// Args are the output options that precede Output on the command line.
 	Args []string
 
@@ -322,6 +326,25 @@ func hasPair(args []string, opt, val string) bool {
 		}
 	}
 	return false
+}
+
+// ByBase divides b into batches whose jobs can share an ffmpeg process,
+// since they have equal Base commands, in the order of each one's first
+// job. If they all can, that's b itself.
+func (b *Batch) ByBase() []*Batch {
+	var out []*Batch
+	for _, j := range b.Jobs {
+		i := slices.IndexFunc(out, func(o *Batch) bool { return slices.Equal(o.Jobs[0].Base, j.Base) })
+		if i < 0 {
+			i = len(out)
+			out = append(out, &Batch{Manifest: b.Manifest, Progress: b.Progress, Duration: b.Duration})
+		}
+		out[i].Jobs = append(out[i].Jobs, j)
+	}
+	if len(out) == 1 {
+		return []*Batch{b}
+	}
+	return out
 }
 
 // Run builds every job in the batch. Outputs appear under their final

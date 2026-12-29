@@ -438,6 +438,7 @@ func prepare(ctx context.Context, r *config.Resolved, d deps) (*built, error) {
 		if off, _ := config.ParseOffset(r.Poster.Offset); r.Output != config.OutputFiles && vd.Duration > 0 && off >= vd.Duration {
 			return nil, fmt.Errorf("poster.offset %s is past the end of %s (%v)", r.Poster.Offset, src.Path, vd.Duration)
 		}
+		src.Codec = vd.Codec
 		b.sources = append(b.sources, src)
 		b.vds = append(b.vds, vd)
 	}
@@ -937,9 +938,17 @@ func (d deps) runAll(work []func() error) error {
 }
 
 // splitBatch divides batch, the stale outputs of a source described by
-// vd, into the batches to run: in a cluster, as the master splits it;
-// otherwise unchanged.
+// vd, into the batches to run: one for each way the source is decoded,
+// and in a cluster, each of those as the master splits it.
 func (d deps) splitBatch(ctx context.Context, batch *ffmpeg.Batch, vd probe.VideoData) []*ffmpeg.Batch {
+	var out []*ffmpeg.Batch
+	for _, b := range batch.ByBase() {
+		out = append(out, d.splitForCluster(ctx, b, vd)...)
+	}
+	return out
+}
+
+func (d deps) splitForCluster(ctx context.Context, batch *ffmpeg.Batch, vd probe.VideoData) []*ffmpeg.Batch {
 	if d.cluster == nil || len(batch.Jobs) < 2 {
 		return []*ffmpeg.Batch{batch}
 	}

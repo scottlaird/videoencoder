@@ -225,6 +225,59 @@ type Encoder struct {
 	// setting (see DefaultQualityScale), and is needed for a setting
 	// videoencoder has no default for, such as -b:v for VBR.
 	QualityScale *EncoderQuality `yaml:"quality_scale"`
+	// HWDecode, if set, decodes and scales on the GPU for sources a GPU
+	// can decode; the rest, and tone-mapped encodes, use the CPU as if
+	// it weren't set.
+	HWDecode *HWDecode `yaml:"hwdecode"`
+}
+
+// HWDecode is how an encoder has ffmpeg decode and scale on the GPU, so
+// frames never pass through main memory.
+type HWDecode struct {
+	// InputArgs go before the input, such as [-hwaccel, qsv,
+	// -hwaccel_output_format, qsv].
+	InputArgs []string `yaml:"input_args"`
+	// Filter replaces the software scaler, with {width} and {height}
+	// filled in. It also sets the pixel format, such as
+	// "vpp_qsv=w={width}:h={height}:format=p010": a -pix_fmt among the
+	// encoder's arguments is left out, since it would copy the frames
+	// back to main memory.
+	Filter string `yaml:"filter"`
+	// Codecs are the source codecs decoded on the GPU, by ffmpeg's
+	// names; unset means DefaultHWDecodeCodecs.
+	Codecs []string `yaml:"codecs"`
+}
+
+// DefaultHWDecodeCodecs are the codecs GPUs commonly decode. Mastering
+// codecs such as ProRes and DNxHR aren't among them: ffmpeg falls back
+// to the CPU for those, which is slower than not trying, and with
+// DNxHR and Quick Sync produces an empty file.
+var DefaultHWDecodeCodecs = []string{"av1", "h264", "hevc", "vp9"}
+
+// Decodes reports whether h, which may be nil, applies to a source in
+// codec.
+func (h *HWDecode) Decodes(codec string) bool {
+	if h == nil {
+		return false
+	}
+	codecs := h.Codecs
+	if codecs == nil {
+		codecs = DefaultHWDecodeCodecs
+	}
+	return slices.Contains(codecs, codec)
+}
+
+func (h *HWDecode) validate() error {
+	if h == nil {
+		return nil
+	}
+	if len(h.InputArgs) == 0 {
+		return fmt.Errorf("input_args is required")
+	}
+	if !strings.Contains(h.Filter, "{width}") || !strings.Contains(h.Filter, "{height}") {
+		return fmt.Errorf("filter %q must scale to {width} and {height}", h.Filter)
+	}
+	return nil
 }
 
 // EncoderQuality is the range of an encoder's quality setting, which
@@ -514,6 +567,9 @@ func (c *Config) Validate() error {
 		}
 		if err := e.validateQuality(); err != nil {
 			return fmt.Errorf("encoder %q: %w", name, err)
+		}
+		if err := e.HWDecode.validate(); err != nil {
+			return fmt.Errorf("encoder %q: hwdecode: %w", name, err)
 		}
 	}
 	if t := c.Thumbnails; t.Enabled && (t.Interval <= 0 || t.Height == 0 || t.Columns == 0 || t.Rows == 0) {

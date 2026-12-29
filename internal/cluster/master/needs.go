@@ -74,7 +74,9 @@ type outputOpts struct {
 	still        bool   // a single frame: a poster
 }
 
-var scaleRE = regexp.MustCompile(`scale=(-?\d+):(-?\d+)`)
+// scaleRE matches the software scaler's size and hardware ones', such
+// as vpp_qsv=w=3840:h=2160.
+var scaleRE = regexp.MustCompile(`(?:scale|scale_\w+|vpp_\w+)=(?:w=)?(-?\d+):(?:h=)?(-?\d+)`)
 
 func outputOf(opts []string) outputOpts {
 	var o outputOpts

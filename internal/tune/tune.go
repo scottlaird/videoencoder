@@ -259,6 +259,7 @@ func (tu *Tuner) Tune(ctx context.Context, r *config.Resolved, src string, vd pr
 type clip struct {
 	config.TuneRange
 	sample  string
+	codec   string // the sample's video codec
 	seconds float64
 	fps     float64 // the sample's frame rate, for scoring's progress
 	dir     string
@@ -297,7 +298,7 @@ func (tu *Tuner) cut(ctx context.Context, ranges []config.TuneRange, src string,
 		if cvd.Duration <= 0 {
 			return nil, fmt.Errorf("sample %s of %s is empty: is it past the end?", tr, src)
 		}
-		c.seconds, c.fps = cvd.Duration.Seconds(), cvd.FPS
+		c.codec, c.seconds, c.fps = cvd.Codec, cvd.Duration.Seconds(), cvd.FPS
 		clips = append(clips, c)
 	}
 	return clips, nil
@@ -590,7 +591,7 @@ func (tu *Tuner) search(ctx context.Context, log *slog.Logger, goal float64, t *
 		// A trial is judged on its video alone, in an MP4 like a
 		// stream's, whatever file a files output puts it in.
 		tr.File, tr.Audio = "", nil
-		return tr.Job(plan.Source{Label: "tune", Path: c.sample, ID: "sample"}, c.dir, toneMap)
+		return tr.Job(plan.Source{Label: "tune", Path: c.sample, Codec: c.codec, ID: "sample"}, c.dir, toneMap)
 	}
 	for i := range clips {
 		clips[i].key.args = withoutQuality(trialJob(clips[i], 0).Args, t.Encoder.QualityFlags())
@@ -724,7 +725,7 @@ func (tu *Tuner) trial(ctx context.Context, job *ffmpeg.Job, c judging, prefilte
 		return trial{}, err
 	}
 	out := job.Output
-	args := append([]string{"-i", sample}, job.Args...)
+	args := slices.Concat(job.InputArgs, []string{"-i", sample}, job.Args)
 	total := time.Duration(seconds * float64(time.Second))
 	var encode, score func(bench.Progress)
 	if report != nil {
