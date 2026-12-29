@@ -1074,6 +1074,17 @@ videoencoder cancel 20261203-175325-9af0
 videoencoder --local 2026/20261101-foo   # render here instead
 ```
 
+`watch`, in the log at the bottom of its screen or with `--tui off` as
+plain lines, says when each ffmpeg command starts on a worker, stalls,
+goes back to the queue or ends, and when each video is done. Joining a
+goal partway lists what has happened so far, with the times it happened:
+
+```
+time=07:05:12 msg="Encode started" video=20260607-longmire outputs=uhd/hdr worker=render2
+time=08:41:55 msg="Encode done" video=20260607-longmire outputs=uhd/hdr worker=render2 elapsed=1h36m43s
+time=08:41:58 msg="Video done" video=20260607-longmire finished=178 of=200
+```
+
 A goal's status lists running encodes first, the ones with the most
 time left at the top, then those waiting for a worker or still to
 come, then finished ones. The encodes one ffmpeg makes take two lines:

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -78,6 +79,34 @@ func events(t *testing.T, cl *api.Client, id string) ([]api.Event, *api.Goal) {
 		t.Fatalf("streaming events: %v", err)
 	}
 	return evs, final
+}
+
+// A watcher who joins late hears when a task moved to a worker, though
+// not each update since.
+func TestGoalReplaysWorkerChanges(t *testing.T) {
+	_, cl, dir := goalCluster(t, func(ctx context.Context, g api.Goal) error {
+		for _, st := range []progress.State{
+			{Waiting: true}, {Text: "0%", Worker: "render1"}, {Text: "10%", Worker: "render1"},
+			{Text: "10%", Worker: "render1", Stalled: true}, {Waiting: true}, {Text: "0%", Worker: "render2"}, {Text: "90%", Worker: "render2"},
+		} {
+			progress.UpdateBatchTask(ctx, "foo", "hd", "hd", st, "")
+		}
+		return nil
+	})
+	var g api.Goal
+	if _, err := cl.Do(context.Background(), http.MethodPost, api.PathGoals, api.GoalRequest{Targets: []string{"webvideo:foo"}}, &g); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the goal to end", func() bool { return readGoalFile(t, dir, g.ID).State == api.GoalDone })
+	evs, _ := events(t, cl, g.ID)
+	var got []string
+	for _, ev := range evs {
+		got = append(got, strings.TrimSpace(ev.State.Worker+" "+ev.State.Text))
+	}
+	want := []string{"render1 0%", "render1 10%", "", "render2 0%", "render2 90%"}
+	if !slices.Equal(got, want) {
+		t.Errorf("replayed %q, want %q", got, want)
+	}
 }
 
 func TestGoalRuns(t *testing.T) {

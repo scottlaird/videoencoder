@@ -36,7 +36,7 @@ type goalRun struct {
 	mu        sync.Mutex
 	goal      api.Goal
 	tracker   progress.Tracker
-	history   []api.Event          // every event but TaskUpdated
+	history   []api.Event          // every event but most TaskUpdated; see Report
 	latest    map[string]api.Event // the last TaskUpdated per video and task
 	subs      map[chan api.Event]bool
 	cancel    context.CancelFunc
@@ -47,7 +47,10 @@ type goalRun struct {
 	stopping context.Context
 }
 
-// Report records e, and sends it to anyone watching.
+// Report records e, and sends it to anyone watching. Of a task's
+// updates it keeps the last, and those where it moved to or from a
+// worker, stalled or recovered, so a watcher who joins later can tell
+// when they happened.
 func (r *goalRun) Report(e progress.Event) {
 	if r.stopping != nil && r.stopping.Err() != nil {
 		return
@@ -57,7 +60,11 @@ func (r *goalRun) Report(e progress.Event) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if e.Kind == progress.TaskUpdated {
-		r.latest[e.Video+"\x00"+e.Task] = ae
+		key := e.Video + "\x00" + e.Task
+		if was := r.latest[key].State; was.Worker != ae.State.Worker || was.Stalled != ae.State.Stalled {
+			r.history = append(r.history, ae)
+		}
+		r.latest[key] = ae
 	} else {
 		r.history = append(r.history, ae)
 	}

@@ -84,6 +84,8 @@ type State struct {
 	Text      string        `json:"text,omitempty"`
 	Waiting   bool          `json:"waiting,omitempty"`
 	Remaining time.Duration `json:"remaining,omitempty"`
+	Worker    string        `json:"worker,omitempty"`
+	Stalled   bool          `json:"stalled,omitempty"`
 }
 
 // Task is t as a progress.Task again.

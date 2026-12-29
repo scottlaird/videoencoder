@@ -1151,6 +1151,11 @@ func TestEncodeProgress(t *testing.T) {
 	report := encodeProgress(ctx, "v", "main", "b1", jobs)
 	report(ffmpeg.Progress{Waiting: true})
 	report(ffmpeg.Progress{Encoded: 3 * time.Second, Total: 20 * time.Second, Elapsed: 2 * time.Minute, Worker: "render1"})
+	report(ffmpeg.Progress{Worker: "render1", Stalled: 20 * time.Minute})
+	if st := rec.events[len(rec.events)-1].State; st.Worker != "render1" || !st.Stalled {
+		t.Errorf("a stalled encode's state = %+v, want it stalled on render1", st)
+	}
+	rec.events = rec.events[:len(rec.events)-2]
 	var got []string
 	for _, e := range rec.events {
 		if e.Kind == progress.TaskUpdated && e.Video == "v" {
