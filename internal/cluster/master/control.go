@@ -57,10 +57,10 @@ func (m *Master) saveSettingsLocked() error {
 	return pki.WriteFile(m.settingsPath, append(data, '\n'), 0o644)
 }
 
-// available reports whether w takes new work: connected, and neither
-// paused nor draining.
-func (w *workerState) available(now time.Time) bool {
-	return w.connected(now) && !w.paused && !w.draining
+// availableLocked reports whether w takes new work: connected, and not
+// paused, draining, or running a stalled task.
+func (m *Master) availableLocked(w *workerState, now time.Time) bool {
+	return w.connected(now) && !w.paused && !w.draining && !m.stalledLocked(w.Name)
 }
 
 // stateLocked is w's state as clients see it.
@@ -72,6 +72,8 @@ func (m *Master) stateLocked(w *workerState) string {
 		return api.WorkerDraining
 	case w.draining:
 		return api.WorkerDrained
+	case m.stalledLocked(w.Name):
+		return api.WorkerStalled
 	}
 	return api.WorkerReady
 }

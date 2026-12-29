@@ -35,6 +35,7 @@ const (
 	WorkerPaused   = "paused"   // takes no new work until resumed
 	WorkerDraining = "draining" // finishing its tasks, taking no more
 	WorkerDrained  = "drained"  // drained and idle: safe to restart
+	WorkerStalled  = "stalled"  // takes no new work while a task of its is stalled
 )
 
 // CostRequest changes a worker's cost, at PathWorkers/{name}/cost.

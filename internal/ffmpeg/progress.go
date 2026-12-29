@@ -24,6 +24,9 @@ type Progress struct {
 	// here. Waiting is true while it's queued for a worker.
 	Worker  string
 	Waiting bool
+	// Stalled is how long a worker's command has gone without encoding
+	// anything more, once the master thinks it's stuck.
+	Stalled time.Duration
 }
 
 // Fraction is the share of the input encoded, from 0 to 1, or 0 if
@@ -48,17 +51,20 @@ func (p Progress) Remaining() (d time.Duration, ok bool) {
 
 // String says how far the command has got, for people: "15% · 2:00,
 // about 12:30 left", after "on render1 · " if a worker runs it, or
-// "waiting for a worker" while it's queued for one. A worker's command
+// "waiting for a worker" while it's queued for one. A stalled one's
+// time left is replaced by "stalled, no progress for 20:00". A worker's command
 // that hasn't reported yet is just "on render1".
 func (p Progress) String() string {
 	if p.Waiting {
 		return "waiting for a worker"
 	}
-	if p.Worker != "" && p.Elapsed == 0 && p.Encoded == 0 {
+	if p.Worker != "" && p.Elapsed == 0 && p.Encoded == 0 && p.Stalled == 0 {
 		return "on " + p.Worker
 	}
 	s := fmt.Sprintf("%d%% · %s", int(p.Fraction()*100), clock(p.Elapsed))
-	if left, ok := p.Remaining(); ok {
+	if p.Stalled > 0 {
+		s += ", stalled, no progress for " + clock(p.Stalled)
+	} else if left, ok := p.Remaining(); ok {
 		s += ", about " + clock(left) + " left"
 	}
 	if p.Worker != "" {

@@ -54,7 +54,7 @@ func (m *Master) Split(ctx context.Context, s Stage) [][]int {
 	now := m.now()
 	var ws []splitWorker
 	for _, w := range m.workers {
-		if w.available(now) {
+		if m.availableLocked(w, now) {
 			ws = append(ws, splitWorker{caps: w.usableCaps(), speeds: maps.Clone(m.learned.Speeds[w.Name])})
 		}
 	}

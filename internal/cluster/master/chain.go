@@ -168,7 +168,7 @@ func (m *Master) DeviceClasses(enc string) []string {
 	sessions := map[string]int{}
 	for _, w := range m.workers {
 		c := w.usableCaps()
-		if !w.available(now) || !slices.Contains(c.Encoders, enc) {
+		if !m.availableLocked(w, now) || !slices.Contains(c.Encoders, enc) {
 			continue
 		}
 		for _, d := range c.Devices {

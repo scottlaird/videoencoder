@@ -44,12 +44,15 @@ type Master struct {
 	// reconnect and have them adopted rather than duplicated.
 	AdoptGrace time.Duration
 
-	// now, poll, ttl and adoptWait are replaced in tests.
+	// now, poll, ttl, adoptWait and stallAfter are replaced in tests.
 	now       func() time.Time
 	poll      time.Duration // how long a lease request is held open
 	ttl       time.Duration // how long a lease lasts without a heartbeat
 	adoptWait time.Duration // how long an orphan lease waits to be claimed
-	leaseFrom time.Time     // no new leases before this
+	// stallAfter is how long a task may go without getting further
+	// before it counts as stalled.
+	stallAfter time.Duration
+	leaseFrom  time.Time // no new leases before this
 
 	// learned is what finished tasks taught the master, kept in
 	// learnedPath if set.
@@ -96,7 +99,7 @@ const connectedWithin = api.LeasePoll + 15*time.Second
 
 // New makes a master.
 func New(ca *pki.CA, registry *pki.Registry, server *pki.Keypair, version string) *Master {
-	return &Master{CA: ca, Registry: registry, Server: server, Version: version, now: time.Now, poll: api.LeasePoll, ttl: api.LeaseTTL, adoptWait: adoptWait,
+	return &Master{CA: ca, Registry: registry, Server: server, Version: version, now: time.Now, poll: api.LeasePoll, ttl: api.LeaseTTL, adoptWait: adoptWait, stallAfter: api.StallAfter,
 		workers: map[string]*workerState{}, leases: map[string]*leaseState{}, kick: make(chan struct{}),
 		goals: map[string]*goalRun{}}
 }
