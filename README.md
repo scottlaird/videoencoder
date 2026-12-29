@@ -1274,6 +1274,16 @@ SIGTERM, then SIGKILL 10 seconds later if it's still going), removes
 its partial, and runs it again elsewhere if another worker can,
 without counting as a failure. Work done so far is lost.
 
+A task that hasn't encoded anything more for 15 minutes is flagged as
+stalled: the master logs a warning, and the status page and `watch` show
+how long it has gone without progress. `workers` shows its worker as
+`stalled`, and the worker gets no new tasks until the stalled one moves
+or ends, since whatever stopped it (a hung NFS mount, say) would likely
+stop the next one. Nothing is killed: ffmpeg also says nothing while it
+finishes a big file, so a flagged task may yet complete. To give up on
+it, `tasks bounce` runs it again elsewhere. If its ffmpeg is hung in the
+kernel, it can't be stopped, and the worker needs a reboot.
+
 When a hardware encoder fails to start or its device fails (ffmpeg's
 QSV, NVENC, VAAPI, VideoToolbox or AMF device errors), the worker takes
 that device out of use for 30 minutes, and the task tries again

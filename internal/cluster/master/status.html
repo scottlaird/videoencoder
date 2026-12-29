@@ -21,6 +21,7 @@
   th { color: var(--muted); font-weight: 500; }
   td.num { font-variant-numeric: tabular-nums; }
   .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; }
+  .bad { color: var(--off); }
   .on { background: var(--ok); } .off { background: var(--off); }
   .empty { color: var(--muted); padding: 12px 0; }
 </style>
@@ -79,10 +80,11 @@ function renderTasks(st) {
     const p = t.progress || {};
     const frac = p.total > 0 ? Math.min(1, p.encoded / p.total) : 0;
     let left = "";
-    if (frac > 0.01 && p.elapsed > 3e9) left = clock(p.elapsed * (1 - frac) / frac);
+    if (p.stalled) left = "stalled, no progress for " + clock(p.stalled);
+    else if (frac > 0.01 && p.elapsed > 3e9) left = clock(p.elapsed * (1 - frac) / frac);
     const tr = document.createElement("tr");
     tr.append(cell(t.label), cell(t.worker), cell(Math.floor(frac * 100) + "%", "num"),
-      cell(clock(p.elapsed || 0), "num"), cell(left, "num"));
+      cell(clock(p.elapsed || 0), "num"), cell(left, p.stalled ? "num bad" : "num"));
     body.append(tr);
   }
 }
@@ -126,7 +128,7 @@ function render(st) {
     dot.className = "dot " + (w.connected ? "on" : "off");
     name.append(dot, w.name);
     tr.append(name,
-      cell(!w.connected ? "disconnected" : (w.tasks || []).length ? "running " + w.tasks.length : w.state),
+      cell(!w.connected ? "disconnected" : w.state === "stalled" ? "stalled" : (w.tasks || []).length ? "running " + w.tasks.length : w.state),
       cell((f.os || "?") + "/" + (f.arch || "?")),
       cell(f.cpus || "", "num"),
       cell(f.memory_gb ? f.memory_gb + " GB" : "", "num"),

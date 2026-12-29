@@ -66,9 +66,10 @@ type leaseState struct {
 	task                *task // nil for an orphan
 	started, deadline   time.Time
 	progress            api.Heartbeat
-	partials            []string // on this host, for cleanup
-	current             bool     // still running, as far as the master knows
-	reported            bool     // the worker sent its result
+	moved               time.Time // when progress last got further
+	partials            []string  // on this host, for cleanup
+	current             bool      // still running, as far as the master knows
+	reported            bool      // the worker sent its result
 	ended               time.Time
 
 	// For orphans: when the master learned of it, and whether it
@@ -197,7 +198,7 @@ func (m *Master) eligibleLocked(t *task, w *workerState, req api.LeaseRequest) b
 	}
 	now := m.now()
 	for _, o := range m.workers {
-		if o != w && !t.exclude[o.Name] && o.available(now) && canRunLocked(t, o) {
+		if o != w && !t.exclude[o.Name] && m.availableLocked(o, now) && canRunLocked(t, o) {
 			return false
 		}
 	}
@@ -217,7 +218,7 @@ func (m *Master) bigEnoughLocked(t *task, w *workerState) bool {
 	}
 	now := m.now()
 	for _, o := range m.workers {
-		if o != w && !t.exclude[o.Name] && o.available(now) && canRunLocked(t, o) && o.Caps.Budget.MemoryGB > have {
+		if o != w && !t.exclude[o.Name] && m.availableLocked(o, now) && canRunLocked(t, o) && o.Caps.Budget.MemoryGB > have {
 			return false
 		}
 	}
@@ -256,7 +257,7 @@ func (m *Master) preferredLocked(t *task, i int, w *workerState) bool {
 	now := m.now()
 	mine := m.secondsLocked(w, t.spec.Work) * w.Cost
 	for _, o := range m.workers {
-		if o == w || t.exclude[o.Name] || !o.available(now) || !canRunLocked(t, o) {
+		if o == w || t.exclude[o.Name] || !m.availableLocked(o, now) || !canRunLocked(t, o) {
 			continue
 		}
 		freeIn := m.freeInLocked(o, t, now)
@@ -301,7 +302,7 @@ func (m *Master) freeInLocked(o *workerState, t *task, now time.Time) float64 {
 // nextLocked takes the first queued task w may run, and should rather
 // than leave for a better worker, and leases it.
 func (m *Master) nextLocked(w *workerState, req api.LeaseRequest) *api.Lease {
-	if w.paused || w.draining {
+	if w.paused || w.draining || m.stalledLocked(w.Name) {
 		return nil
 	}
 	i := -1
@@ -334,7 +335,7 @@ func (m *Master) nextLocked(w *workerState, req api.LeaseRequest) *api.Lease {
 		}
 	}
 	now := m.now()
-	ls := &leaseState{id: id, worker: w.Name, attempt: attempt, key: t.key, label: t.label, task: t, started: now, deadline: now.Add(m.ttl), current: true}
+	ls := &leaseState{id: id, worker: w.Name, attempt: attempt, key: t.key, label: t.label, task: t, started: now, moved: now, deadline: now.Add(m.ttl), current: true}
 	for _, p := range spec.Partials {
 		if local, err := api.Detokenize(m.Paths, p); err == nil {
 			ls.partials = append(ls.partials, local)
@@ -416,12 +417,12 @@ func (m *Master) heartbeat(w http.ResponseWriter, r *http.Request, id pki.Identi
 		action = api.HeartbeatLost
 	case ls.task == nil:
 		ls.deadline = m.now().Add(m.ttl)
-		ls.progress = hb
+		hb = m.progressLocked(ls, hb)
 	case ls.task.cancelled:
 		action = api.HeartbeatCancel
 	default:
 		ls.deadline = m.now().Add(m.ttl)
-		ls.progress = hb
+		hb = m.progressLocked(ls, hb)
 		progress = ls.task.progress
 	}
 	m.mu.Unlock()
@@ -430,6 +431,42 @@ func (m *Master) heartbeat(w http.ResponseWriter, r *http.Request, id pki.Identi
 	}
 	api.WriteJSON(w, http.StatusOK, api.HeartbeatReply{Action: action})
 	return nil
+}
+
+// progressLocked records hb as ls's progress, and returns it with
+// Stalled filled in. A stalled task is only flagged, and its worker
+// given nothing new: whatever wedged it would likely wedge the next
+// task too, but it may yet recover, so nothing is stopped.
+func (m *Master) progressLocked(ls *leaseState, hb api.Heartbeat) api.Heartbeat {
+	now, was := m.now(), ls.progress
+	hb.Stalled = 0
+	if hb.Step != was.Step || hb.Encoded != was.Encoded {
+		ls.moved = now
+	} else if still := now.Sub(ls.moved); still >= m.stallAfter {
+		hb.Stalled = still
+	}
+	ls.progress = hb
+	switch {
+	case hb.Stalled > 0 && was.Stalled == 0:
+		slog.Warn("A task has stalled; giving its worker nothing new until it moves or ends", "task", ls.label, "worker", ls.worker, "lease", ls.id,
+			"no_progress_for", hb.Stalled.Round(time.Second), "encoded", hb.Encoded.Round(time.Second), "total", hb.Total.Round(time.Second))
+		// Tasks held back for this worker can go to others.
+		m.kickLocked()
+	case hb.Stalled == 0 && was.Stalled > 0:
+		slog.Info("A stalled task is moving again", "task", ls.label, "worker", ls.worker, "lease", ls.id)
+		m.kickLocked()
+	}
+	return hb
+}
+
+// stalledLocked reports whether worker is running a stalled task.
+func (m *Master) stalledLocked(worker string) bool {
+	for _, ls := range m.leases {
+		if ls.current && ls.worker == worker && ls.progress.Stalled > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 func (m *Master) complete(w http.ResponseWriter, r *http.Request, id pki.Identity) *api.Error {
@@ -710,7 +747,7 @@ func (m *Master) helloLeasesLocked(worker string, held []api.HeldLease, reply *a
 			continue
 		}
 		ls = &leaseState{id: h.ID, worker: worker, attempt: worker + "-" + h.ID, key: h.Key, label: h.Label,
-			started: h.Started, deadline: now.Add(m.ttl), current: true, orphaned: now}
+			started: h.Started, moved: now, deadline: now.Add(m.ttl), current: true, orphaned: now}
 		for _, p := range h.Partials {
 			if local, err := api.Detokenize(m.Paths, p); err == nil {
 				ls.partials = append(ls.partials, local)

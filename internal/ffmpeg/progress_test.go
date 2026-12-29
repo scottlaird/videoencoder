@@ -61,6 +61,7 @@ func TestProgressString(t *testing.T) {
 		{Progress{Encoded: time.Second, Total: 30 * time.Second, Elapsed: 5 * time.Minute}, "3% · 5:00, about 2:25:00 left"},
 		{Progress{Encoded: 3 * time.Second, Total: 20 * time.Second, Elapsed: 2 * time.Minute, Worker: "render1"}, "on render1 · 15% · 2:00, about 11:20 left"},
 		{Progress{Worker: "render1"}, "on render1"},
+		{Progress{Encoded: 19 * time.Second, Total: 20 * time.Second, Elapsed: 2 * time.Minute, Worker: "render1", Stalled: 20 * time.Minute}, "on render1 · 95% · 2:00, stalled, no progress for 20:00"},
 		{Progress{Waiting: true}, "waiting for a worker"},
 	} {
 		if got := tc.p.String(); got != tc.want {

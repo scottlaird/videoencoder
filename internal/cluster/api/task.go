@@ -144,7 +144,18 @@ type Heartbeat struct {
 	// in for whoever is following it; "" means it's waiting for one.
 	// Workers leave it empty.
 	Worker string `json:"worker,omitempty"`
+	// Stalled is how long the task has gone without encoding anything
+	// more, once that's long enough to look stuck; see StallAfter. The
+	// master fills it in, too.
+	Stalled time.Duration `json:"stalled,omitempty"`
 }
+
+// StallAfter is how long a task may go without encoding anything more
+// before the master calls it stalled. It's long because ffmpeg says
+// nothing while it finishes a file: moving a big MP4's index to the
+// front means rewriting the whole file, which takes minutes over a
+// network.
+const StallAfter = 15 * time.Minute
 
 // Heartbeat answers.
 const (
