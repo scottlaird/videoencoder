@@ -549,10 +549,36 @@ encoders:
 
 An encoder or preset can set every field itself, with no preset:
 `codec`, `quality_flag`, `quality`, `quality_scale`, `args`, `gop_args`,
-`extra_args`, `cap_bitrate` and `sdr_only`. For codecs videoencoder
+`extra_args`, `cap_bitrate`, `sdr_only` and `hwdecode`. For codecs videoencoder
 knows (x264, x265, SVT-AV1, libaom, rav1e, NVENC and VideoToolbox),
 `quality_flag` and `quality` default to the codec's usual flag and a
 typical value.
+
+`hwdecode` decodes and scales on the GPU as well as encoding there, so
+frames never pass through main memory. That's often what limits a
+hardware encoder, above all with 8K sources:
+
+```yaml
+encoders:
+  h265:
+    codec: hevc_qsv
+    quality: 22
+    args: [-qsv_device, "{device}", -preset, medium, -pix_fmt, p010le, -profile:v, main10]
+    hwdecode:
+      input_args: [-hwaccel, qsv, -hwaccel_output_format, qsv]  # before -i
+      filter: "vpp_qsv=w={width}:h={height}:format=p010"        # instead of the software scaler
+```
+
+It applies to sources in the codecs GPUs commonly decode: `av1`,
+`h264`, `hevc` and `vp9`, or the ones listed in `codecs`. Other sources,
+such as ProRes, and HDR ones being tone-mapped to SDR, are decoded on
+the CPU as usual. `filter` sets the pixel format, so the encoder's
+`-pix_fmt` is used only for sources decoded on the CPU. What a GPU
+decodes also depends on its generation: Intel's Arc GPUs decode 4:2:2
+H.265, but NVIDIA's before the 50 series don't, and an encode of such a
+source fails there. Renditions decoded in different ways run as separate
+ffmpeg processes. Adding `hwdecode` to an encoder changes its command,
+so its renditions of those sources are encoded again.
 
 `quality_scale` sets the range tune searches the quality setting over,
 replacing the codec's: `min`, `max`, `step`, `scale` (`linear` or

@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"math"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -38,13 +39,16 @@ func family(encoder string) string {
 // one of hours until each worker's own speeds are learned.
 var refSpeeds = map[string]float64{
 	"svtav1": 80, "aom": 20, "rav1e": 20, "x265": 60, "x264": 300, "other": 100,
-	"decode": 2000,
+	"decode": 2000, "hw-decode": 2000,
 }
 
 // hardwareSpeed is refSpeeds for any hardware encoder.
 const hardwareSpeed = 800
 
 func refSpeed(fam string) float64 {
+	if s, ok := refSpeeds[fam]; ok {
+		return s
+	}
 	if strings.HasPrefix(fam, "hw-") {
 		return hardwareSpeed
 	}
@@ -81,7 +85,13 @@ func outputWork(w Work, o outputOpts, src source) {
 // workOf estimates an ffmpeg command's work, as needsOf estimates its
 // resources, for a source src.
 func workOf(args []string, isOutput func(string) bool, src source) Work {
-	w := Work{"decode": float64(src.width) * float64(src.height) * src.frames / 1e6 / refSpeeds["decode"]}
+	decode := "decode"
+	if i := slices.Index(args, "-i"); i > 0 && slices.Contains(args[:i], "-hwaccel") {
+		// Apart from "decode", so that it doesn't teach the master that
+		// the worker's CPU decodes faster than it does.
+		decode = "hw-decode"
+	}
+	w := Work{decode: float64(src.width) * float64(src.height) * src.frames / 1e6 / refSpeed(decode)}
 	start := 0
 	for i, a := range args {
 		if !isOutput(a) {

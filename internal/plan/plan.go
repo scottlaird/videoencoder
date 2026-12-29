@@ -183,6 +183,9 @@ func scaledWidth(vd probe.VideoData, height uint64) uint64 {
 type Source struct {
 	Label string // from the config's sources map
 	Path  string
+	// Codec is its video codec, by ffmpeg's name, or "" if unknown, which
+	// rules out decoding it on a GPU.
+	Codec string
 	// ID identifies the file's content and modification time, so a
 	// replaced or re-exported source rebuilds everything made from it.
 	ID string
@@ -201,13 +204,12 @@ func NewSource(label, path string) (Source, error) {
 	return Source{Label: label, Path: path, ID: fmt.Sprintf("%s-%d", content, st.ModTime().Unix())}, nil
 }
 
-func baseCommand(infile string) []string {
-	return []string{
-		"ffmpeg",
-		"-loglevel", "warning", "-stats",
-		"-y",
-		"-i", infile,
-	}
+// baseCommand is the shared part of an encode's command, with inputArgs
+// just before the input.
+func baseCommand(infile string, inputArgs ...string) []string {
+	base := []string{"ffmpeg", "-loglevel", "warning", "-stats", "-y"}
+	base = append(base, inputArgs...)
+	return append(base, "-i", infile)
 }
 
 // keyLength is how much of the build key goes in file names.
@@ -250,15 +252,27 @@ func newJobWithBase(src Source, base []string, outdir, slot, stem, ext string, a
 //
 // With toneMap, src is HDR and is tone-mapped to BT.709 SDR first, for
 // encoders that only make SDR (see config.Encoder.SDROnly).
+//
+// A source that t's encoder can decode on the GPU is (see
+// config.HWDecode), unless it's tone-mapped, which only the CPU does.
 func (t *Target) Job(src Source, outdir string, toneMap bool) *ffmpeg.Job {
 	vf := Scale(t.Width, t.Height)
 	if toneMap {
 		vf = ToneMapSDR + "," + vf
 	}
+	encArgs, extraArgs := t.Encoder.Args, t.Encoder.ExtraArgs
+	var inputArgs []string
+	if hw := t.Encoder.HWDecode; hw.Decodes(src.Codec) && !toneMap {
+		// If the GPU can't decode this file after all, ffmpeg may write
+		// no frames and still succeed; have it fail instead.
+		inputArgs = append([]string{"-abort_on", "empty_output_stream"}, hw.InputArgs...)
+		vf = strings.NewReplacer("{width}", strconv.FormatUint(t.Width, 10), "{height}", strconv.FormatUint(t.Height, 10)).Replace(hw.Filter)
+		encArgs, extraArgs = withoutPixFmt(encArgs), withoutPixFmt(extraArgs)
+	}
 	args := []string{"-vf", vf, "-c:v", t.Encoder.Codec}
-	args = append(args, t.Encoder.Args...)
+	args = append(args, encArgs...)
 	args = append(args, t.keyframeArgs()...)
-	args = append(args, t.Encoder.ExtraArgs...)
+	args = append(args, extraArgs...)
 	if toneMap {
 		args = append(args, "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709")
 	}
@@ -275,9 +289,23 @@ func (t *Target) Job(src Source, outdir string, toneMap bool) *ffmpeg.Job {
 	} else {
 		args = append(args, "-an")
 	}
-	j := newJob(src, outdir, src.Label+"/"+t.Name, t.Name+"."+src.Label, ext, args)
+	j := newJobWithBase(src, baseCommand(src.Path, inputArgs...), outdir, src.Label+"/"+t.Name, t.Name+"."+src.Label, ext, args)
+	j.InputArgs = inputArgs
 	j.Pin = t.Pin
 	return j
+}
+
+// withoutPixFmt is args without any -pix_fmt option.
+func withoutPixFmt(args []string) []string {
+	var out []string
+	for i := 0; i < len(args); i++ {
+		if args[i] == "-pix_fmt" || args[i] == "-pix_fmt:v" {
+			i++
+			continue
+		}
+		out = append(out, args[i])
+	}
+	return out
 }
 
 // SeekThumbnailJob writes src's seek-thumbnail tiles into a
