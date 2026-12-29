@@ -861,7 +861,7 @@ func encodeWork(ctx context.Context, d deps, video, label, path string, batch *f
 func encodeProgress(ctx context.Context, video, source, id string, jobs []*ffmpeg.Job) func(ffmpeg.Progress) {
 	var logged time.Duration
 	return func(p ffmpeg.Progress) {
-		st := progress.State{Text: p.String(), Waiting: p.Waiting}
+		st := progress.State{Text: p.String(), Waiting: p.Waiting, Worker: p.Worker, Stalled: p.Stalled > 0}
 		if left, ok := p.Remaining(); ok {
 			st.Remaining = left
 		}

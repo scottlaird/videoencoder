@@ -200,7 +200,8 @@ func submit(ctx context.Context, o options, stdout, stderr io.Writer, useTUI boo
 }
 
 // watchGoal follows a goal's progress until it ends, in the terminal
-// UI or as log lines. Interrupting it detaches: the goal keeps running.
+// UI or as log lines; either way, encodes are logged as they start and
+// end. Interrupting it detaches: the goal keeps running.
 func watchGoal(ctx context.Context, c *api.Client, id string, stderr io.Writer, useTUI bool) error {
 	var final *api.Goal
 	follow := func(ctx context.Context) error {
@@ -211,10 +212,13 @@ func watchGoal(ctx context.Context, c *api.Client, id string, stderr io.Writer, 
 	var err error
 	if useTUI {
 		err = tui.Run(ctx, "videoencoder goal "+id, os.Stderr, os.Stdout, "", func(ctx context.Context, out tui.Outputs) error {
-			return follow(ctx)
+			prev := slog.Default()
+			slog.SetDefault(slog.New(tui.LogHandler(out.Log)))
+			defer slog.SetDefault(prev)
+			return follow(progress.AlsoReport(ctx, &progress.EncodeLog{}))
 		})
 	} else {
-		err = follow(progress.WithReporter(ctx, &progress.LogReporter{}))
+		err = follow(progress.WithReporter(ctx, &progress.EncodeLog{Logger: slog.New(slog.NewTextHandler(stderr, nil))}))
 	}
 	if final == nil {
 		if ctx.Err() != nil {

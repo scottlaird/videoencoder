@@ -57,6 +57,10 @@ type State struct {
 	Waiting bool
 	// Remaining is about how long it has left; 0 if that's not known.
 	Remaining time.Duration
+	// Worker is the cluster worker running it, if one is, and Stalled
+	// is true once the master thinks it's stuck there.
+	Worker  string
+	Stalled bool
 }
 
 // Reporter receives events, possibly from several goroutines at once.
@@ -69,6 +73,22 @@ type ctxKey struct{}
 // WithReporter returns ctx carrying r, which Report sends events to.
 func WithReporter(ctx context.Context, r Reporter) context.Context {
 	return context.WithValue(ctx, ctxKey{}, r)
+}
+
+// AlsoReport returns ctx reporting to r as well as to the reporter it
+// already has, if any.
+func AlsoReport(ctx context.Context, r Reporter) context.Context {
+	if have, ok := ctx.Value(ctxKey{}).(Reporter); ok {
+		r = both{have, r}
+	}
+	return WithReporter(ctx, r)
+}
+
+type both [2]Reporter
+
+func (b both) Report(e Event) {
+	b[0].Report(e)
+	b[1].Report(e)
 }
 
 // Report sends e to ctx's reporter, if it has one, timestamping it if
