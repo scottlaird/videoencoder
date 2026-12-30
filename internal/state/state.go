@@ -38,6 +38,9 @@ type Manifest struct {
 	Entries   map[string]Entry `json:"entries"`
 	// Stream lists the files last written to the stream directory.
 	Stream []string `json:"stream,omitempty"`
+	// Skipped is why the last render made nothing for the video, on
+	// purpose; "" if it made something, or there hasn't been one.
+	Skipped string `json:"skipped,omitempty"`
 }
 
 // Load reads the manifest of video in dir; a missing one is empty.
@@ -185,7 +188,18 @@ func (m *Manifest) SetStream(streamdir string, files []string) error {
 		}
 	}
 	m.Stream = slices.Sorted(slices.Values(files))
+	m.Skipped = ""
 	return errors.Join(errs...)
+}
+
+// Skip records that the video is deliberately not rendered, and why. It
+// deletes what earlier renders made, in streamdir and beside m.
+func (m *Manifest) Skip(streamdir, why string) error {
+	err := errors.Join(m.SetStream(streamdir, nil), m.Prune(nil))
+	m.mu.Lock()
+	m.Skipped = why
+	m.mu.Unlock()
+	return err
 }
 
 func (m *Manifest) remove(name string) error {

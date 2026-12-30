@@ -203,6 +203,8 @@ func tuneVideo(ctx context.Context, r *config.Resolved, stage *config.Stage, adH
 			switch {
 			case isHDR && hasSDR && t.Encoder.SDROnly:
 				continue // tuned on the SDR source
+			case isHDR && t.Encoder.SDROnly && !t.Encoder.ToneMaps():
+				continue // not made
 			case rd.Follows() != "":
 				skip = "follows " + rd.Follows()
 			case !rd.Tuned():

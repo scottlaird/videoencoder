@@ -75,6 +75,15 @@ func planStages(r *config.Resolved, p *config.Pipeline, base *built) ([]*stageRu
 	return stages, nil
 }
 
+// stageBuilds returns each of stages' renditions.
+func stageBuilds(stages []*stageRun) []*built {
+	bs := make([]*built, len(stages))
+	for i, st := range stages {
+		bs[i] = st.b
+	}
+	return bs
+}
+
 // decide sets what the render does with each stage's renditions:
 //
 //   - A job forced by rebuild is built.
@@ -148,6 +157,9 @@ func renderPipeline(ctx context.Context, r *config.Resolved, d deps, p *config.P
 	stages, err := planStages(r, p, base)
 	if err != nil {
 		return err
+	}
+	if skipsVideo(r, stageBuilds(stages)...) {
+		return skipVideo(ctx, r, base.manifest, o.only, packageTask(r))
 	}
 	if o.only != "" {
 		if err := restrictStages(base, stages, o.only); err != nil {

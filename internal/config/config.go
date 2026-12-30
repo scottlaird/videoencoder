@@ -219,8 +219,11 @@ type Encoder struct {
 	CapBitrate bool `yaml:"cap_bitrate"`
 	// SDROnly means the encoder only makes SDR renditions: from SDR
 	// sources, and from an HDR source (tone-mapped) only if the video
-	// has no SDR source.
+	// has no SDR source and ToneMaps.
 	SDROnly bool `yaml:"sdr_only"`
+	// ToneMap is whether an SDR-only encoder makes a video that has no
+	// SDR source from its HDR one; see ToneMaps.
+	ToneMap *bool `yaml:"tone_map"`
 	// QualityScale replaces the codec's default range for the quality
 	// setting (see DefaultQualityScale), and is needed for a setting
 	// videoencoder has no default for, such as -b:v for VBR.
@@ -230,6 +233,11 @@ type Encoder struct {
 	// it weren't set.
 	HWDecode *HWDecode `yaml:"hwdecode"`
 }
+
+// ToneMaps reports whether e, if it's SDR-only, tone-maps a video that
+// has no SDR source, rather than making nothing from it. It does unless
+// ToneMap is false.
+func (e *Encoder) ToneMaps() bool { return e.ToneMap == nil || *e.ToneMap }
 
 // HWDecode is how an encoder has ffmpeg decode and scale on the GPU, so
 // frames never pass through main memory.
@@ -564,6 +572,8 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("encoder %q: codec is required", name)
 		case e.QualityFlag == "":
 			return fmt.Errorf("encoder %q: quality_flag is required for codec %q", name, e.Codec)
+		case !e.ToneMaps() && !e.SDROnly:
+			return fmt.Errorf("encoder %q: tone_map: false needs sdr_only: true; without it, HDR is encoded as HDR", name)
 		}
 		if err := e.validateQuality(); err != nil {
 			return fmt.Errorf("encoder %q: %w", name, err)

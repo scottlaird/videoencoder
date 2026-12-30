@@ -101,6 +101,8 @@ poster:
 #                  and -bufsize at 1.5x; otherwise it's only a label
 #   sdr_only       make only SDR renditions: from an SDR source, or
 #                  tone-mapped from HDR if there's none
+#   tone_map       with sdr_only, false makes nothing from a video that's
+#                  only in HDR, instead of tone-mapping it; default true
 #
 # Quality numbers belong to a codec: CRF 20 for libx265 isn't -q:v 20
 # for VideoToolbox, where higher is better. So a rendition's tuned

@@ -198,7 +198,10 @@ An encoder with `sdr_only: true` (the default for h264) never makes PQ.
 With an HDR+SDR pair, it encodes only the SDR source. With HDR only, it
 encodes the HDR source tone-mapped to BT.709 (the same `zscale` +
 `tonemap=hable` chain as posters), and its slot shows "tone-mapped" in
-`plan`. 8-bit PQ H.264 bands badly and few devices handle it.
+`plan`. 8-bit PQ H.264 bands badly and few devices handle it. With
+`tone_map: false` as well, it makes nothing from an HDR-only video, and
+a video left with no renditions at all is skipped, not failed: its
+state file records why, so publishing it isn't an error either.
 
 The single-decode, multi-output ffmpeg invocation stays. Every stale
 rendition of one source is built in one ffmpeg process, because

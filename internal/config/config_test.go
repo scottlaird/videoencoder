@@ -321,6 +321,11 @@ func TestLoadErrors(t *testing.T) {
 			wantErr: `quality_flag is required for codec "libvpx-vp9"`,
 		},
 		{
+			name:    "tone_map false without sdr_only",
+			files:   map[string]string{"v" + SidecarSuffix: "sources: {a: a.mov}\nencoders: {h265: {tone_map: false}}"},
+			wantErr: "tone_map: false needs sdr_only: true",
+		},
+		{
 			name: "rendition of an unknown codec with no quality",
 			files: map[string]string{"v" + SidecarSuffix: "sources: {a: a.mov}\n" +
 				"encoders: {vp9: {codec: libvpx-vp9, quality_flag: -crf}}\nrenditions: {vp9-720: {encoder: vp9, height: 720}}"},
@@ -884,6 +889,19 @@ func TestEncoderQualityErrors(t *testing.T) {
 			t.Errorf("%s: %v", tt.name, err)
 		case tt.want != "" && (err == nil || !strings.Contains(err.Error(), tt.want)):
 			t.Errorf("%s: error %v, want one mentioning %q", tt.name, err, tt.want)
+		}
+	}
+}
+
+func TestToneMaps(t *testing.T) {
+	yes, no := true, false
+	for _, tc := range []struct {
+		name string
+		set  *bool
+		want bool
+	}{{"unset", nil, true}, {"true", &yes, true}, {"false", &no, false}} {
+		if got := (&Encoder{ToneMap: tc.set}).ToneMaps(); got != tc.want {
+			t.Errorf("%s: ToneMaps() = %v, want %v", tc.name, got, tc.want)
 		}
 	}
 }
