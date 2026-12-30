@@ -424,3 +424,94 @@ func TestFilesAtOnce(t *testing.T) {
 		t.Errorf("files = %v, want %v", got, want)
 	}
 }
+
+// With tone_map: false, a video that's only in HDR is skipped without
+// failing, in a render, a publish or a plan, while one with an SDR
+// source is made. A video's own config can tone-map it anyway, and
+// skipping it again deletes that render.
+func TestFilesSkipHDROnly(t *testing.T) {
+	requireTools(t, "ffmpeg", "ffprobe")
+	const pipeline = `
+profiles: {fast: {}}
+pipelines: {default: {stages: [{name: fast, profile: fast}, {name: full, after: fast}]}}
+`
+	for _, tc := range []struct{ name, extra string }{{"plain", ""}, {"pipeline", pipeline}} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			makeHDRClip(t, filepath.Join(dir, "only-hdr.mov"))
+			makeHDRClip(t, filepath.Join(dir, "both-hdr.mov"))
+			makeClip(t, filepath.Join(dir, "both-sdr.mov"))
+			write := func(name, text string) {
+				t.Helper()
+				if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			write("videoencoder.yaml", `
+output: files
+streamdir: out
+encoders: {h265: null, av1: null, h264: {tone_map: false}}
+renditions:
+  h264-480: null
+  h264-720: null
+  h264-1080: null
+  hd: {encoder: h264, height: 240, file: "{name}.mov"}
+publish:
+  to: [copy]
+  targets: {copy: {dir: published}}
+`+tc.extra)
+			write("only.video.yaml", "sources: {main: only-hdr.mov}\n")
+			write("both.video.yaml", "sources: {hdr: both-hdr.mov, sdr: both-sdr.mov}\n")
+			o, err := parseArgs([]string{"--config", "", dir}, io.Discard)
+			if err != nil {
+				t.Fatal(err)
+			}
+			d, _ := testDeps(io.Discard)
+			check := func(when string, want ...string) {
+				t.Helper()
+				var got []string
+				entries, _ := os.ReadDir(filepath.Join(dir, "out"))
+				for _, e := range entries {
+					got = append(got, e.Name())
+				}
+				if !slices.Equal(got, want) {
+					t.Errorf("%s: files = %q, want %q", when, got, want)
+				}
+			}
+			render := func() {
+				t.Helper()
+				rec := &recorder{}
+				if err := run(progress.WithReporter(context.Background(), rec), o, d); err != nil {
+					t.Fatalf("%s: %v", o.mode, err)
+				}
+				if v := rec.state("only"); v.Status != progress.Done {
+					t.Errorf("%s: skipped video's status = %v, want done", o.mode, v.Status)
+				}
+			}
+
+			render()
+			check("skipped", "both.mov")
+			o.mode = "publish"
+			render()
+			var plan bytes.Buffer
+			o.mode, d.stdout = "plan", &plan
+			if err := run(context.Background(), o, d); err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.Count(plan.String(), "# skipped: "); got != 1 {
+				t.Errorf("plan says %d videos are skipped, want 1:\n%s", got, plan.String())
+			}
+
+			o.mode = "render"
+			write("only.video.yaml", "sources: {main: only-hdr.mov}\nencoders: {h264: {tone_map: true}}\n")
+			render()
+			check("tone-mapped", "both.mov", "only.mov")
+			write("only.video.yaml", "sources: {main: only-hdr.mov}\n")
+			render()
+			check("skipped again", "both.mov")
+			if m, _ := filepath.Glob(filepath.Join(dir, "transcodes", "only", "*.mov")); len(m) != 0 {
+				t.Errorf("encodes left after skipping: %q", m)
+			}
+		})
+	}
+}

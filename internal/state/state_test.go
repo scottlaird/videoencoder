@@ -1,6 +1,7 @@
 package state
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -143,5 +144,38 @@ func TestSharedOutputKept(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, "shared.mp4")); err == nil {
 		t.Error("the file outlived every slot that held it")
+	}
+}
+
+// Skip deletes what earlier renders made and says why, across a reload,
+// until the video is rendered again.
+func TestSkip(t *testing.T) {
+	dir, stream := t.TempDir(), t.TempDir()
+	m, err := Load(dir, "v")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []string{filepath.Join(dir, "x.mp4"), filepath.Join(stream, "v.mp4")} {
+		if err := os.WriteFile(f, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m.Record("main/x", Entry{Key: "k", Output: "x.mp4"})
+	m.SetStream(stream, []string{"v.mp4"})
+	if err := errors.Join(m.Skip(stream, "only in HDR"), m.Save()); err != nil {
+		t.Fatal(err)
+	}
+	if exists(filepath.Join(dir, "x.mp4")) || exists(filepath.Join(stream, "v.mp4")) {
+		t.Error("Skip left files of an earlier render")
+	}
+	if m, err = Load(dir, "v"); err != nil {
+		t.Fatal(err)
+	}
+	if m.Skipped != "only in HDR" || len(m.Stream) != 0 || len(m.Entries) != 0 {
+		t.Errorf("after Skip: Skipped = %q, Stream = %v, Entries = %v", m.Skipped, m.Stream, m.Entries)
+	}
+	m.SetStream(stream, []string{"v.mp4"})
+	if m.Skipped != "" {
+		t.Errorf("after a render, Skipped = %q, want none", m.Skipped)
 	}
 }

@@ -32,6 +32,9 @@ func publishVideo(ctx context.Context, r *config.Resolved, dl *deliveries, prune
 	if err != nil {
 		return "", err
 	}
+	if len(m.Stream) == 0 && m.Skipped != "" {
+		return "skipped: " + m.Skipped, nil
+	}
 	if len(m.Stream) == 0 {
 		return "", fmt.Errorf("nothing to publish: %s hasn't been rendered", r.Name)
 	}

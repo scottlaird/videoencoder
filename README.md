@@ -458,7 +458,8 @@ encoders:
     codec: libx264
     quality: 23
     args: [-profile:v, main, -level, "4.0", -r, "60", -maxrate, 16M, -bufsize, 32M, -pix_fmt, yuv420p]
-    sdr_only: true             # tone-map a video that's only in HDR
+    sdr_only: true             # tone-map a video that's only in HDR...
+    # tone_map: false          # ...or skip it
 renditions:
   hd: {encoder: hd, height: 1080, file: "{name}.HD.mov"}
 ```
@@ -481,6 +482,9 @@ renditions:
 - **Sizes.** With several SDR sources, or several HDR ones, each
   rendition is made from the smallest that's at least its height, or the
   largest if none is.
+- **HDR-only videos.** Tone-mapping is slow, above all at 8K, and rarely
+  looks as good as an SDR export. `tone_map: false` in the encoder
+  [skips them](#sdr-and-hdr) until there's an SDR version.
 - **Deleted sources.** Outputs of a source that's gone are kept.
 
 ### Settings
@@ -549,7 +553,7 @@ encoders:
 
 An encoder or preset can set every field itself, with no preset:
 `codec`, `quality_flag`, `quality`, `quality_scale`, `args`, `gop_args`,
-`extra_args`, `cap_bitrate`, `sdr_only` and `hwdecode`. For codecs videoencoder
+`extra_args`, `cap_bitrate`, `sdr_only`, `tone_map` and `hwdecode`. For codecs videoencoder
 knows (x264, x265, SVT-AV1, libaom, rav1e, NVENC and VideoToolbox),
 `quality_flag` and `quality` default to the codec's usual flag and a
 typical value.
@@ -687,6 +691,17 @@ go into the same manifests.
 An encoder with `sdr_only: true` encodes only the SDR source. If the
 video has only an HDR source, that encoder gets a tone-mapped copy of
 it instead.
+
+Add `tone_map: false` to make nothing from an HDR-only video. If that
+leaves it with no renditions, the whole video is skipped, with no
+error, and anything an earlier render made for it is deleted. A copy
+that mirrors `streamdir` then deletes it at the other end too. To
+tone-map one video anyway, set it in that video's `foo.video.yaml`:
+
+```yaml
+encoders:
+  hd: {tone_map: true}
+```
 
 HDR needs fewer bits than SDR at the same quality setting: AV1 at the
 same CRF made HDR files about two-thirds the size of SDR ones, at a

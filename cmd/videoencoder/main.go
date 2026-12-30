@@ -398,6 +398,9 @@ type built struct {
 	manifest  *state.Manifest
 	desc      map[*ffmpeg.Job]string // for plan output
 	info      map[*ffmpeg.Job]rendition
+	// unmapped are the slots of renditions not made because they'd have
+	// to be tone-mapped and their encoder has tone_map: false.
+	unmapped []string
 }
 
 // all returns every job, in a stable order.
@@ -487,7 +490,7 @@ func (b *built) addRenditions(r *config.Resolved, prefix string, accepts func(st
 		return err
 	}
 	fitted := fitLadder(ladder, b.vds)
-	b.perSource = nil
+	b.perSource, b.unmapped = nil, nil
 	b.info = map[*ffmpeg.Job]rendition{}
 	sdr, _ := toneSources(b.vds)
 	hasSDR := b.vds[sdr].Tone() != probe.HDR
@@ -500,9 +503,13 @@ func (b *built) addRenditions(r *config.Resolved, prefix string, accepts func(st
 				continue
 			}
 			// SDR-only encoders skip HDR sources, unless there is no
-			// SDR source, in which case they tone-map it.
+			// SDR source, in which case they tone-map it if they may.
 			toneMap := t.Encoder.SDROnly && hdr
 			if toneMap && hasSDR {
+				continue
+			}
+			if toneMap && !t.Encoder.ToneMaps() {
+				b.unmapped = append(b.unmapped, prefix+src.Label+"/"+t.Name)
 				continue
 			}
 			tt := t
@@ -542,6 +549,41 @@ func (b *built) addRenditions(r *config.Resolved, prefix string, accepts func(st
 		}
 		b.perSource = append(b.perSource, js)
 	}
+	return nil
+}
+
+// notToneMapped is why a video, or one of its renditions, is skipped
+// under tone_map: false.
+const notToneMapped = "the video is only in HDR, and tone_map is false"
+
+// skipsVideo reports whether r's video is skipped: it would have
+// renditions, planned in bs, but every one would have to be tone-mapped
+// and none may be.
+func skipsVideo(r *config.Resolved, bs ...*built) bool {
+	unmapped := 0
+	for _, b := range bs {
+		for _, js := range b.perSource {
+			if len(js) > 0 {
+				return false
+			}
+		}
+		unmapped += len(b.unmapped)
+	}
+	copies := r.Output == config.OutputFiles && r.CopySources
+	return unmapped > 0 && !copies
+}
+
+// skipVideo records in m that r's video is skipped, deletes any earlier
+// render of it, and reports task as skipped. With only, which leaves
+// the stream alone, nothing is deleted.
+func skipVideo(ctx context.Context, r *config.Resolved, m *state.Manifest, only, task string) error {
+	slog.Info("Skipping video", "video", r.Name, "why", notToneMapped)
+	if only == "" {
+		if err := errors.Join(m.Skip(r.Streamdir, notToneMapped), m.Save()); err != nil {
+			return err
+		}
+	}
+	progress.SkipTask(ctx, r.Name, task, notToneMapped)
 	return nil
 }
 
@@ -638,6 +680,9 @@ func render(ctx context.Context, r *config.Resolved, d deps, rebuild, only strin
 	b, err := prepare(ctx, r, d)
 	if err != nil {
 		return err
+	}
+	if skipsVideo(r, b) {
+		return skipVideo(ctx, r, b.manifest, only, packageTask(r))
 	}
 	if only != "" {
 		if err := b.restrict(only); err != nil {
@@ -1002,6 +1047,16 @@ func printPlan(ctx context.Context, r *config.Resolved, d deps, o options) error
 		if stages, err = planStages(r, p, b); err != nil {
 			return err
 		}
+	}
+	bs := []*built{b}
+	if staged {
+		bs = stageBuilds(stages)
+	}
+	if skipsVideo(r, bs...) {
+		fmt.Fprintf(w, "# skipped: %s\n", notToneMapped)
+		return nil
+	}
+	if staged {
 		if only != "" {
 			if err := restrictStages(b, stages, only); err != nil {
 				return err
@@ -1011,6 +1066,11 @@ func printPlan(ctx context.Context, r *config.Resolved, d deps, o options) error
 	} else if only != "" {
 		if err := b.restrict(only); err != nil {
 			return err
+		}
+	}
+	for _, b := range bs {
+		for _, slot := range b.unmapped {
+			fmt.Fprintf(w, "# not made: %s: %s\n", slot, notToneMapped)
 		}
 	}
 	for _, st := range stages {
