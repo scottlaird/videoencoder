@@ -86,7 +86,7 @@ func fakeFFmpeg(ran *atomic.Int32) worker.ExecFunc {
 		if argv[0] != "ffmpeg" {
 			return fmt.Errorf("ran %q", argv[0])
 		}
-		progress(ffmpeg.Progress{Encoded: total / 2, Total: total, Elapsed: time.Second})
+		progress(ffmpeg.Progress{Encoded: total / 2, Total: total, Frames: 150, Elapsed: time.Second})
 		time.Sleep(100 * time.Millisecond) // long enough for a heartbeat
 		return writeOutputs(argv)
 	}
@@ -146,7 +146,7 @@ func TestRunnerRunsOnWorker(t *testing.T) {
 	// Waiting for a worker, then on render1, then ffmpeg's report.
 	i := slices.IndexFunc(reports, func(p ffmpeg.Progress) bool { return p.Encoded > 0 })
 	if len(reports) < 3 || !reports[0].Waiting || reports[1].Worker != "render1" || reports[1].Waiting || i < 0 ||
-		reports[i].Total != 10*time.Second || reports[i].Encoded != 5*time.Second || reports[i].Worker != "render1" {
+		reports[i].Total != 10*time.Second || reports[i].Encoded != 5*time.Second || reports[i].Worker != "render1" || reports[i].Frames != 150 {
 		t.Errorf("progress = %+v", reports)
 	}
 	mu.Unlock()

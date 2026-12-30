@@ -494,7 +494,11 @@ func (m *Master) complete(w http.ResponseWriter, r *http.Request, id pki.Identit
 		if wk := m.workers[id.Name]; wk != nil {
 			wk.Finished++
 		}
-		slog.Info("Task done", "task", ls.label, "worker", id.Name, "elapsed", c.Elapsed.Round(time.Second))
+		attrs := []any{"task", ls.label, "worker", id.Name, "elapsed", c.Elapsed.Round(time.Second)}
+		if c.FPS > 0 {
+			attrs = append(attrs, "fps", c.FPS)
+		}
+		slog.Info("Task done", attrs...)
 		if wk := m.workers[id.Name]; wk != nil && len(ls.task.spec.Work) > 0 {
 			m.learnSpeedLocked(wk, ls.task.spec.Work, c.Elapsed)
 		}

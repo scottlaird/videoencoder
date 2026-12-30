@@ -45,7 +45,7 @@
   <h2>Tasks</h2>
   <div class="meta" id="queued"></div>
   <div class="scroll"><table>
-    <thead><tr><th>Task</th><th>Worker</th><th>Done</th><th>Elapsed</th><th>Left</th></tr></thead>
+    <thead><tr><th>Task</th><th>Worker</th><th>Done</th><th>Elapsed</th><th>FPS</th><th>Left</th></tr></thead>
     <tbody id="tasks"></tbody>
   </table></div>
   <div class="empty" id="idle" hidden>Nothing running.</div>
@@ -79,12 +79,14 @@ function renderTasks(st) {
   for (const t of running) {
     const p = t.progress || {};
     const frac = p.total > 0 ? Math.min(1, p.encoded / p.total) : 0;
+    const rate = p.frames > 0 && p.elapsed >= 1e9 ? p.frames / (p.elapsed / 1e9) : 0;
+    const fps = rate ? rate.toFixed(rate < 10 ? 1 : 0) : "";
     let left = "";
     if (p.stalled) left = "stalled, no progress for " + clock(p.stalled);
     else if (frac > 0.01 && p.elapsed > 3e9) left = clock(p.elapsed * (1 - frac) / frac);
     const tr = document.createElement("tr");
     tr.append(cell(t.label), cell(t.worker), cell(Math.floor(frac * 100) + "%", "num"),
-      cell(clock(p.elapsed || 0), "num"), cell(left, p.stalled ? "num bad" : "num"));
+      cell(clock(p.elapsed || 0), "num"), cell(fps, "num"), cell(left, p.stalled ? "num bad" : "num"));
     body.append(tr);
   }
 }

@@ -31,6 +31,7 @@ import (
 	"io"
 	"log/slog"
 	"maps"
+	"math"
 	"os"
 	"os/signal"
 	"path"
@@ -862,7 +863,7 @@ func encodeWork(ctx context.Context, d deps, video, label, path string, batch *f
 func encodeProgress(ctx context.Context, video, source, id string, jobs []*ffmpeg.Job) func(ffmpeg.Progress) {
 	var logged time.Duration
 	return func(p ffmpeg.Progress) {
-		st := progress.State{Text: p.String(), Waiting: p.Waiting, Worker: p.Worker, Stalled: p.Stalled > 0}
+		st := progress.State{Text: p.String(), Waiting: p.Waiting, Worker: p.Worker, Stalled: p.Stalled > 0, FPS: p.FPS()}
 		if left, ok := p.Remaining(); ok {
 			st.Remaining = left
 		}
@@ -876,6 +877,9 @@ func encodeProgress(ctx context.Context, video, source, id string, jobs []*ffmpe
 		if p.Elapsed-logged >= progressLogEvery {
 			logged = p.Elapsed
 			attrs := []any{"video", video, "source", source, "outputs", len(jobs), "percent", int(p.Fraction() * 100), "elapsed", p.Elapsed.Round(time.Second)}
+			if fps := p.FPS(); fps > 0 {
+				attrs = append(attrs, "fps", math.Round(fps*10)/10)
+			}
 			if left, ok := p.Remaining(); ok {
 				attrs = append(attrs, "remaining", left.Round(time.Second))
 			}

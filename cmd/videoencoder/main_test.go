@@ -1150,10 +1150,13 @@ func TestEncodeProgress(t *testing.T) {
 	jobs := []*ffmpeg.Job{{Slot: "sdr/av1-1080", Reason: "new"}, {Slot: "sdr/av1-720", Reason: "settings changed"}}
 	report := encodeProgress(ctx, "v", "main", "b1", jobs)
 	report(ffmpeg.Progress{Waiting: true})
-	report(ffmpeg.Progress{Encoded: 3 * time.Second, Total: 20 * time.Second, Elapsed: 2 * time.Minute, Worker: "render1"})
+	report(ffmpeg.Progress{Encoded: 3 * time.Second, Total: 20 * time.Second, Frames: 8160, Elapsed: 2 * time.Minute, Worker: "render1"})
 	report(ffmpeg.Progress{Worker: "render1", Stalled: 20 * time.Minute})
 	if st := rec.events[len(rec.events)-1].State; st.Worker != "render1" || !st.Stalled {
 		t.Errorf("a stalled encode's state = %+v, want it stalled on render1", st)
+	}
+	if st := rec.events[len(rec.events)-3].State; st.FPS != 68 {
+		t.Errorf("a running encode's state = %+v, want FPS 68", st)
 	}
 	rec.events = rec.events[:len(rec.events)-2]
 	var got []string
@@ -1165,8 +1168,8 @@ func TestEncodeProgress(t *testing.T) {
 	want := []string{
 		"b1 sdr/av1-1080: waiting for a worker true 0s | new",
 		"b1 sdr/av1-720: waiting for a worker true 0s | settings changed",
-		"b1 sdr/av1-1080: on render1 · 15% · 2:00, about 11:20 left false 11m20s | ",
-		"b1 sdr/av1-720: on render1 · 15% · 2:00, about 11:20 left false 11m20s | ",
+		"b1 sdr/av1-1080: on render1 · 15% · 2:00 at 68 fps, about 11:20 left false 11m20s | ",
+		"b1 sdr/av1-720: on render1 · 15% · 2:00 at 68 fps, about 11:20 left false 11m20s | ",
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("updates =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))

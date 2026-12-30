@@ -57,6 +57,9 @@ type State struct {
 	Waiting bool
 	// Remaining is about how long it has left; 0 if that's not known.
 	Remaining time.Duration
+	// FPS is the frames it has encoded per second, on average; 0 if
+	// that's not known.
+	FPS float64
 	// Worker is the cluster worker running it, if one is, and Stalled
 	// is true once the master thinks it's stuck there.
 	Worker  string

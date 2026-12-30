@@ -780,11 +780,13 @@ func (r *Runner) writeReports(ctx context.Context) {
 // done none of its share.
 func scoringTotal(scored map[string]bench.Progress, n int, elapsed time.Duration) bench.Progress {
 	var done, each time.Duration
+	var frames int64
 	for _, p := range scored {
 		done += p.Encoded
+		frames += p.Frames
 		each = max(each, p.Total)
 	}
-	return bench.Progress{Encoded: done, Total: each * time.Duration(max(n, len(scored))), Elapsed: elapsed}
+	return bench.Progress{Encoded: done, Total: each * time.Duration(max(n, len(scored))), Frames: frames, Elapsed: elapsed}
 }
 
 func flagName(f string) string { return strings.TrimLeft(f, "-") }
