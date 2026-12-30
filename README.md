@@ -1081,6 +1081,10 @@ master's address. After that, hosts talk to the master over mutual TLS;
 ssh isn't used again. `remove` revokes a host's certificates, and the
 master refuses them from its next handshake.
 
+To update videoencoder, restart the master on the new version before any
+worker. A master refuses reports with fields it doesn't know, so a newer
+worker's encodes would be stopped after 10 minutes and run again.
+
 ```
 videoencoder master                 # on the master; usually a service
 videoencoder worker                 # on each worker; usually a service
@@ -1107,19 +1111,20 @@ goal partway lists what has happened so far, with the times it happened:
 
 ```
 time=07:05:12 msg="Encode started" video=20260607-longmire outputs=uhd/hdr worker=render2
-time=08:41:55 msg="Encode done" video=20260607-longmire outputs=uhd/hdr worker=render2 elapsed=1h36m43s
+time=08:41:55 msg="Encode done" video=20260607-longmire outputs=uhd/hdr worker=render2 elapsed=1h36m43s fps=29.8
 time=08:41:58 msg="Video done" video=20260607-longmire finished=178 of=200
 ```
 
 A goal's status lists running encodes first, the ones with the most
 time left at the top, then those waiting for a worker or still to
 come, then finished ones. The encodes one ffmpeg makes take two lines:
-how it's doing and where, then the encodes:
+how it's doing and where, then the encodes. The fps is the average since
+that ffmpeg started:
 
 ```
-  running on scottdesk · 36% · 20:01, about 35:35 left
+  running on scottdesk · 36% · 20:01 at 23 fps, about 35:35 left
     hdr/av1-4320
-  running on render2 · 45% · 6:10, about 7:32 left
+  running on render2 · 45% · 6:10 at 88 fps, about 7:32 left
     hdr/av1-480, hdr/av1-720, hdr/av1-2160, hdr/h265-480, hdr/h265-720
   waiting for a worker · settings changed
     sdr/av1-480, sdr/av1-720, sdr/h264-480

@@ -3,6 +3,7 @@ package progress
 import (
 	"context"
 	"log/slog"
+	"math"
 	"strings"
 	"sync"
 	"time"
@@ -43,6 +44,7 @@ type batchLog struct {
 	outputs []string
 	worker  string
 	started time.Time // on worker
+	fps     float64   // last reported there
 	stalled bool
 	ended   bool
 }
@@ -65,7 +67,7 @@ func (l *EncodeLog) Report(e Event) {
 	}
 	switch e.Kind {
 	case TaskStarted:
-		b.worker, b.started, b.stalled, b.ended = "", time.Time{}, false, false
+		b.worker, b.started, b.fps, b.stalled, b.ended = "", time.Time{}, 0, false, false
 	case TaskUpdated:
 		if !b.ended {
 			l.updated(b, e)
@@ -78,6 +80,9 @@ func (l *EncodeLog) Report(e Event) {
 		attrs := b.attrs()
 		if !b.started.IsZero() {
 			attrs = append(attrs, "elapsed", e.Time.Sub(b.started).Round(time.Second))
+		}
+		if b.fps > 0 {
+			attrs = append(attrs, "fps", math.Round(b.fps*10)/10)
 		}
 		if e.Err != nil {
 			l.log(e, b.batchKey, slog.LevelError, "Encode failed", append(attrs, "err", e.Err)...)
@@ -94,10 +99,13 @@ func (l *EncodeLog) updated(b *batchLog, e Event) {
 		if was != "" {
 			l.log(e, b.batchKey, slog.LevelWarn, "Encode stopped, to run again", b.attrs()...)
 		}
-		b.worker, b.started, b.stalled = e.State.Worker, e.Time, false
+		b.worker, b.started, b.fps, b.stalled = e.State.Worker, e.Time, 0, false
 		if b.worker != "" {
 			l.log(e, b.batchKey, slog.LevelInfo, "Encode started", b.attrs()...)
 		}
+	}
+	if e.State.FPS > 0 {
+		b.fps = e.State.FPS
 	}
 	if e.State.Stalled != b.stalled {
 		b.stalled = e.State.Stalled

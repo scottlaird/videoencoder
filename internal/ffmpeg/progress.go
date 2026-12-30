@@ -18,6 +18,9 @@ type Progress struct {
 	// Encoded is how much of the input the command has written, and
 	// Total the input's duration.
 	Encoded, Total time.Duration
+	// Frames is how many frames of video the command has written, to its
+	// first output if it has several; 0 if that's not known.
+	Frames int64
 	// Elapsed is the command's wall time so far.
 	Elapsed time.Duration
 	// Worker is the cluster worker running the command, "" if it runs
@@ -49,8 +52,17 @@ func (p Progress) Remaining() (d time.Duration, ok bool) {
 	return time.Duration(float64(p.Elapsed) * (1 - f) / f), true
 }
 
-// String says how far the command has got, for people: "15% · 2:00,
-// about 12:30 left", after "on render1 · " if a worker runs it, or
+// FPS is the frames encoded per second so far, averaged since the
+// command began, or 0 until there's enough to go on.
+func (p Progress) FPS() float64 {
+	if p.Frames <= 0 || p.Elapsed < time.Second {
+		return 0
+	}
+	return float64(p.Frames) / p.Elapsed.Seconds()
+}
+
+// String says how far the command has got, for people: "15% · 2:00
+// at 68 fps, about 11:20 left", after "on render1 · " if a worker runs it, or
 // "waiting for a worker" while it's queued for one. A stalled one's
 // time left is replaced by "stalled, no progress for 20:00". A worker's command
 // that hasn't reported yet is just "on render1".
@@ -62,6 +74,11 @@ func (p Progress) String() string {
 		return "on " + p.Worker
 	}
 	s := fmt.Sprintf("%d%% · %s", int(p.Fraction()*100), clock(p.Elapsed))
+	if fps := p.FPS(); fps >= 10 {
+		s += fmt.Sprintf(" at %.0f fps", fps)
+	} else if fps > 0 {
+		s += fmt.Sprintf(" at %.1f fps", fps)
+	}
 	if p.Stalled > 0 {
 		s += ", stalled, no progress for " + clock(p.Stalled)
 	} else if left, ok := p.Remaining(); ok {
@@ -145,13 +162,13 @@ func (r ExecRunner) RunProgress(ctx context.Context, argv []string, total time.D
 		started = true
 		go func() {
 			defer close(done)
-			ReadProgress(pr, func(encoded time.Duration, _ int64, end bool) {
+			ReadProgress(pr, func(encoded time.Duration, frames int64, end bool) {
 				// The last report's out_time stops a frame short of
 				// the end; it's done.
 				if end && total > 0 {
 					encoded = total
 				}
-				progress(Progress{Encoded: encoded, Total: total, Elapsed: time.Since(start)})
+				progress(Progress{Encoded: encoded, Total: total, Frames: frames, Elapsed: time.Since(start)})
 			})
 		}()
 	})

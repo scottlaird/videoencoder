@@ -84,6 +84,7 @@ type State struct {
 	Text      string        `json:"text,omitempty"`
 	Waiting   bool          `json:"waiting,omitempty"`
 	Remaining time.Duration `json:"remaining,omitempty"`
+	FPS       float64       `json:"fps,omitempty"`
 	Worker    string        `json:"worker,omitempty"`
 	Stalled   bool          `json:"stalled,omitempty"`
 }

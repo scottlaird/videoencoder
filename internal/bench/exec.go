@@ -138,7 +138,7 @@ func (e ExecExecutor) runProgress(ctx context.Context, argv []string, total time
 			if end && total > 0 {
 				encoded = total
 			}
-			progress(Progress{Encoded: encoded, Total: total, Elapsed: time.Since(start)})
+			progress(Progress{Encoded: encoded, Total: total, Frames: frames, Elapsed: time.Since(start)})
 		})
 	}()
 	err = cmd.Wait()

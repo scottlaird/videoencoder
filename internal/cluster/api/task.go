@@ -140,6 +140,9 @@ type Heartbeat struct {
 	Encoded time.Duration `json:"encoded"`
 	Total   time.Duration `json:"total"`
 	Elapsed time.Duration `json:"elapsed"`
+	// Frames is how many frames the first command has written; 0 once a
+	// later one runs. A master from before it existed refuses it.
+	Frames int64 `json:"frames,omitempty"`
 	// Worker is the worker running the task, which the master fills
 	// in for whoever is following it; "" means it's waiting for one.
 	// Workers leave it empty.
@@ -174,6 +177,9 @@ type Complete struct {
 	Elapsed time.Duration `json:"elapsed"`
 	// Sizes are the sizes of the task's Sizes, in order.
 	Sizes []int64 `json:"sizes,omitempty"`
+	// FPS is the first command's average speed in frames per second; 0
+	// if it isn't known.
+	FPS float64 `json:"fps,omitempty"`
 	Usage
 }
 

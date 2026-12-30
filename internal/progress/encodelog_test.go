@@ -33,10 +33,11 @@ func TestEncodeLog(t *testing.T) {
 		update(1, "a", "sd", "hd", waiting),
 		update(10, "a", "hd", "hd", on("render1")),
 		update(10, "a", "sd", "hd", on("render1")),
-		update(15, "a", "hd", "hd", on("render1")),
+		update(15, "a", "hd", "hd", State{Worker: "render1", FPS: 10}),
 		update(20, "a", "hd", "hd", State{Worker: "render1", Stalled: true}),
 		update(30, "a", "hd", "hd", waiting),
 		update(40, "a", "hd", "hd", on("render2")),
+		update(50, "a", "hd", "hd", State{Worker: "render2", FPS: 67.94}),
 		// Not an ffmpeg command's output.
 		{Kind: TaskStarted, Video: "a", Task: "posters", Time: at(40)},
 		{Kind: TaskDone, Video: "a", Task: "posters", Time: at(41)},
@@ -58,7 +59,7 @@ func TestEncodeLog(t *testing.T) {
 t=20s level=WARN msg="Encode stalled" video=a outputs=hd,sd worker=render1
 t=30s level=WARN msg="Encode stopped, to run again" video=a outputs=hd,sd worker=render1
 t=40s level=INFO msg="Encode started" video=a outputs=hd,sd worker=render2
-t=1m40s level=INFO msg="Encode done" video=a outputs=hd,sd worker=render2 elapsed=1m0s
+t=1m40s level=INFO msg="Encode done" video=a outputs=hd,sd worker=render2 elapsed=1m0s fps=67.9
 t=1m41s level=INFO msg="Video done" video=a finished=1 of=1
 t=50s level=INFO msg="Encode started" video=c outputs=hd worker=render1
 t=55s level=ERROR msg="Encode failed" video=c outputs=hd worker=render1 elapsed=5s err=boom

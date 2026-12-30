@@ -57,7 +57,10 @@ func TestProgressString(t *testing.T) {
 		want string
 	}{
 		{Progress{Encoded: 3 * time.Second, Total: 20 * time.Second, Elapsed: 2 * time.Minute}, "15% · 2:00, about 11:20 left"},
+		{Progress{Encoded: 3 * time.Second, Total: 20 * time.Second, Frames: 8160, Elapsed: 2 * time.Minute}, "15% · 2:00 at 68 fps, about 11:20 left"},
+		{Progress{Encoded: 3 * time.Second, Total: 20 * time.Second, Frames: 90, Elapsed: 2 * time.Minute}, "15% · 2:00 at 0.8 fps, about 11:20 left"},
 		{Progress{Encoded: 0, Total: 20 * time.Second, Elapsed: time.Second}, "0% · 0:01"},
+		{Progress{Encoded: 0, Total: 20 * time.Second, Frames: 5, Elapsed: 300 * time.Millisecond}, "0% · 0:00"}, // too early for a speed
 		{Progress{Encoded: time.Second, Total: 30 * time.Second, Elapsed: 5 * time.Minute}, "3% · 5:00, about 2:25:00 left"},
 		{Progress{Encoded: 3 * time.Second, Total: 20 * time.Second, Elapsed: 2 * time.Minute, Worker: "render1"}, "on render1 · 15% · 2:00, about 11:20 left"},
 		{Progress{Worker: "render1"}, "on render1"},
@@ -88,18 +91,22 @@ func fakeFFmpeg(t *testing.T, script string) string {
 // RunProgress gives it, as fd 3, and something to stderr, which should
 // still reach the runner's Stderr.
 func TestRunProgress(t *testing.T) {
-	ff := fakeFFmpeg(t, "printf 'out_time_us=5000000\\nprogress=continue\\nout_time_us=9966667\\nprogress=end\\n' >&3\necho warning >&2\n")
+	ff := fakeFFmpeg(t, "printf 'frame=150\\nout_time_us=5000000\\nprogress=continue\\nframe=300\\nout_time_us=9966667\\nprogress=end\\n' >&3\necho warning >&2\n")
 	var stderr bytes.Buffer
 	var got []time.Duration
+	var frames []int64
 	err := ExecRunner{Stderr: &stderr}.RunProgress(context.Background(), []string{ff, "-i", "in.mov", "out.mp4"}, 10*time.Second,
 		func(p Progress) {
 			if p.Total != 10*time.Second {
 				t.Errorf("progress Total = %v, want 10s", p.Total)
 			}
-			got = append(got, p.Encoded)
+			got, frames = append(got, p.Encoded), append(frames, p.Frames)
 		})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if want := []int64{150, 300}; !slices.Equal(frames, want) {
+		t.Errorf("RunProgress reported frames %v, want %v", frames, want)
 	}
 	// The last report is the whole input, though out_time stops a
 	// frame short.

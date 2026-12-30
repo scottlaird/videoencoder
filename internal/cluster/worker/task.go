@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net/http"
 	"os"
 	"os/exec"
@@ -289,13 +290,17 @@ func (w *Worker) runLease(ctx, runCtx context.Context, h *held) {
 	stderr := &tail{n: stderrTail}
 	start := time.Now()
 	var usage api.Usage
+	var fps float64 // under mu
 	execCtx := ffmpeg.WithUsage(runCtx, func(u ffmpeg.Usage) {
 		usage.CPU += u.CPU
 		usage.PeakRSS = max(usage.PeakRSS, u.PeakRSS)
 	})
 	err := w.exec()(execCtx, p.argv, l.Task.Total, func(pr ffmpeg.Progress) {
 		mu.Lock()
-		last = api.Heartbeat{Encoded: pr.Encoded, Total: pr.Total, Elapsed: pr.Elapsed}
+		last = api.Heartbeat{Encoded: pr.Encoded, Total: pr.Total, Elapsed: pr.Elapsed, Frames: pr.Frames}
+		if v := pr.FPS(); v > 0 {
+			fps = v
+		}
 		mu.Unlock()
 	}, stderr)
 	for i, argv := range p.then {
@@ -332,8 +337,15 @@ func (w *Worker) runLease(ctx, runCtx context.Context, h *held) {
 	elapsed := time.Since(start)
 
 	if err == nil && reason == "" {
-		log.Info("Task done", "elapsed", elapsed.Round(time.Second), "cpu", usage.CPU.Round(time.Second), "peak_rss_mb", usage.PeakRSS>>20)
-		w.report(ctx, l.ID, "complete", api.Complete{Elapsed: elapsed, Sizes: sizes, Usage: usage})
+		mu.Lock()
+		fps := math.Round(fps*10) / 10
+		mu.Unlock()
+		attrs := []any{"elapsed", elapsed.Round(time.Second)}
+		if fps > 0 {
+			attrs = append(attrs, "fps", fps)
+		}
+		log.Info("Task done", append(attrs, "cpu", usage.CPU.Round(time.Second), "peak_rss_mb", usage.PeakRSS>>20)...)
+		w.report(ctx, l.ID, "complete", api.Complete{Elapsed: elapsed, Sizes: sizes, FPS: fps, Usage: usage})
 		return
 	}
 	for _, path := range p.partials {
