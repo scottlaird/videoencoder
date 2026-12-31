@@ -14,17 +14,18 @@ import (
 // runs it, from its arguments: the encoders each output uses, and the
 // threads, memory and device sessions they take. args follow the tool
 // name, and isOutput picks out the output paths that end each output's
-// options. mem is how much memory a software encoder takes at a height;
-// nil means memoryFor.
+// options. src is the input, for how hard it is to decode; zero if
+// that's unknown. mem is how much memory a software encoder takes at a
+// height; nil means memoryFor.
 //
 // The estimates are rough by design: enough to keep an 8K AV1 ladder
 // off a small host and to run a few small tasks side by side. Later
 // they're corrected by what workers report.
-func needsOf(args []string, isOutput func(string) bool, mem func(encoder string, height int) float64) api.Needs {
+func needsOf(args []string, isOutput func(string) bool, src source, mem func(encoder string, height int) float64) api.Needs {
 	if mem == nil {
 		mem = memoryFor
 	}
-	r := api.Resources{Threads: 2, MemoryGB: 1, Sessions: map[string]int{}} // decoding the input
+	r := api.Resources{Threads: decodeThreads(args, isOutput, src), MemoryGB: 1, Sessions: map[string]int{}} // decoding the input
 	encoders := map[string]bool{}
 	start := 0
 	for i, a := range args {
@@ -120,6 +121,88 @@ func outputOf(opts []string) outputOpts {
 		o.video = ""
 	}
 	return o
+}
+
+// The CPU time software decoding and encoding take, in thread-seconds
+// per 1000 megapixels: measured on Zen 3 with 4K and 8K H.264 and HEVC
+// sources. Between software encodes and decoding, only the ratio
+// matters. Decoding includes scaling.
+const (
+	decodeCost     = 6.5
+	x264Cost       = 33.0
+	svtav1Cost     = 45.0
+	x265Cost       = 57.0
+	slowestAV1Cost = 200.0 // libaom, rav1e
+)
+
+func encodeCost(encoder string) float64 {
+	switch family(encoder) {
+	case "x264":
+		return x264Cost
+	case "svtav1":
+		return svtav1Cost
+	case "aom", "rav1e":
+		return slowestAV1Cost
+	}
+	return x265Cost
+}
+
+const (
+	// minDecodeThreads is what decoding takes when a GPU does it, when
+	// it's for a slow encode, or when the source is unknown.
+	minDecodeThreads = 2
+	// maxDecodeThreads is about the most ffmpeg keeps busy decoding and
+	// scaling one source, however fast its frames are wanted.
+	maxDecodeThreads = 16
+	// encodeBusy is how many threads an encode with nothing else to
+	// compete with keeps busy, for each that threadsFor counts.
+	encodeBusy = 1.6
+)
+
+// decodeThreads is how many threads decoding src for an ffmpeg command
+// keeps busy. That depends on how fast the encoders take its frames:
+// x264 at 1080p from a 4K source spends as much on decoding as on
+// encoding, while a 4K x265 encode of it hardly notices.
+func decodeThreads(args []string, isOutput func(string) bool, src source) float64 {
+	if i := slices.Index(args, "-i"); i > 0 && slices.Contains(args[:i], "-hwaccel") {
+		return minDecodeThreads
+	}
+	frame := source{width: src.width, height: src.height, frames: 1}
+	// What the outputs take together: software threads, their CPU time
+	// for a frame, and hardware encoders' time for one.
+	var threads, cpu, hw float64
+	start := 0
+	for i, a := range args {
+		if !isOutput(a) {
+			continue
+		}
+		o := outputOf(args[start:i])
+		start = i + 1
+		if o.height <= 0 {
+			o.height = src.height
+		}
+		switch {
+		case o.video == "" || o.still:
+		case api.DeviceKind(o.video) != "":
+			hw += frame.mpx(o.height) / hardwareSpeed
+		default:
+			threads += threadsFor(o.height)
+			cpu += frame.mpx(o.height) * encodeCost(o.video) / 1000
+		}
+	}
+	// The slowest output holds the others back.
+	fps := math.Inf(1)
+	if cpu > 0 {
+		fps = encodeBusy * threads / cpu
+	}
+	if hw > 0 {
+		fps = min(fps, 1/hw)
+	}
+	if math.IsInf(fps, 1) {
+		return minDecodeThreads
+	}
+	decode := float64(src.width) * float64(src.height) / 1e6 * decodeCost / 1000
+	return min(maxDecodeThreads, max(minDecodeThreads, math.Round(fps*decode)))
 }
 
 // threadsFor is how many threads a software encode at height keeps

@@ -88,7 +88,7 @@ func (r *Runner) RunChain(ctx context.Context, c *ffmpeg.Chain) ([]int64, error)
 	}
 	r.M.mu.Lock()
 	for _, args := range slices.Concat([][]string{spec.Args}, spec.Then) {
-		spec.Needs = maxNeeds(spec.Needs, needsOf(args, isOutput, r.M.memoryLocked))
+		spec.Needs = maxNeeds(spec.Needs, needsOf(args, isOutput, source{}, r.M.memoryLocked))
 	}
 	r.M.mu.Unlock()
 	if slices.ContainsFunc(slices.Concat([][]string{spec.Args}, spec.Then), func(args []string) bool {

@@ -128,11 +128,12 @@ func (r *Runner) task(ctx context.Context, args []string, total time.Duration) (
 		return api.Task{}, nil, errors.New("an ffmpeg command with no partial outputs can't run on a worker")
 	}
 	isOutput := func(a string) bool { return strings.Contains(a, marker) }
+	src, known := r.source(ctx, args)
 	r.M.mu.Lock()
-	spec.Needs = needsOf(args, isOutput, r.M.memoryLocked)
+	spec.Needs = needsOf(args, isOutput, src, r.M.memoryLocked)
 	r.M.mu.Unlock()
 	spec.Needs.Pin = pinFor(spec.Needs, ffmpeg.PinOf(ctx))
-	if src, ok := r.source(ctx, args); ok {
+	if known {
 		spec.Work = workOf(args, isOutput, src)
 	}
 	return spec, outs, nil
