@@ -143,6 +143,13 @@ func (w *Worker) Run(ctx context.Context) error {
 // master can adopt them, and then asks for work whenever it has room,
 // until something fails.
 func (w *Worker) session(ctx context.Context) error {
+	// This hello answers any asked for before it's built. One asked for
+	// later, even before the reply, may be about something it doesn't
+	// say, so that request stays for another hello.
+	select {
+	case <-w.rehello:
+	default:
+	}
 	var reply api.HelloReply
 	hello := api.Hello{Version: w.Version, Facts: w.Facts, Leases: w.heldLeases(), Cost: w.Cost, Roots: w.roots(), Caps: w.caps()}
 	if _, err := w.Client.Do(ctx, http.MethodPost, api.PathHello, hello, &reply); err != nil {
@@ -158,11 +165,6 @@ func (w *Worker) session(ctx context.Context) error {
 			slog.Info("The master doesn't want a task this worker is still running; stopping it", "lease", id, "task", h.lease.Label)
 			h.stop(api.HeartbeatLost)
 		}
-	}
-	// A hello asked for before this one is answered by it.
-	select {
-	case <-w.rehello:
-	default:
 	}
 	for {
 		free, idle, quarantined := w.free()
