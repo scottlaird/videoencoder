@@ -1315,7 +1315,7 @@ Workers can be taken out of service and their work moved:
 videoencoder workers drain render1        # finish its tasks, then take no more
 videoencoder workers pause render1        # take no more until resumed
 videoencoder workers resume render1
-videoencoder workers cost scottdesk 3     # use it less eagerly, until it reconnects
+videoencoder workers cost scottdesk 3     # use it less eagerly, until it restarts
 videoencoder workers cost scottdesk 3 --save
 videoencoder workers bounce render1       # move everything it's running elsewhere
 videoencoder tasks bounce 5476f66a09a1    # move one task (its lease, from status)
@@ -1323,9 +1323,9 @@ videoencoder tasks bounce 5476f66a09a1    # move one task (its lease, from statu
 
 A drain is for a reboot or a driver update: `workers` shows the worker
 `draining` while its tasks finish, then `drained`, and it's back in
-service when it next connects. A pause lasts until `resume`, across
-restarts of the worker or the master. A cost change applies to work
-not yet leased; it lasts until the worker next connects, or with
+service once its worker process restarts. A pause lasts until `resume`,
+across restarts of the worker or the master. A cost change applies to
+work not yet leased; it lasts until the worker restarts, or with
 `--save` until changed again. Saved costs and pauses are kept on the
 master, in `workers.json` in the goal directory, not in the worker's
 `worker.yaml`. Bouncing stops a task's ffmpeg within 5 seconds (with

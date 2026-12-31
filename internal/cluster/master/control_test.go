@@ -116,7 +116,7 @@ func TestDrain(t *testing.T) {
 	}
 }
 
-// A cost set without --save lasts until the worker says hello again;
+// A cost set without --save lasts until the worker restarts;
 // a saved one outlasts that.
 func TestSetCost(t *testing.T) {
 	c := newTestCluster(t, func(m *Master) { m.LoadSettings(filepath.Join(t.TempDir(), SettingsFile)) })
@@ -128,13 +128,13 @@ func TestSetCost(t *testing.T) {
 	stop()
 	stop = c.startWorker("render1", fakeFFmpeg(&ran), 20*time.Millisecond)
 	if got := c.worker("render1").Cost; got != 1 {
-		t.Errorf("after a hello, unsaved cost = %g, want worker.yaml's 1", got)
+		t.Errorf("after a restart, unsaved cost = %g, want worker.yaml's 1", got)
 	}
 	c.control(t, "render1", "cost", api.CostRequest{Cost: 2.5, Save: true})
 	stop()
 	c.startWorker("render1", fakeFFmpeg(&ran), 20*time.Millisecond)
 	if got := c.worker("render1").Cost; got != 2.5 {
-		t.Errorf("after a hello, saved cost = %g, want 2.5", got)
+		t.Errorf("after a restart, saved cost = %g, want 2.5", got)
 	}
 	if _, err := c.admin().Do(context.Background(), http.MethodPost, api.PathWorkers+"/render1/cost", api.CostRequest{Cost: -1}, nil); err == nil {
 		t.Error("a negative cost was accepted")
@@ -267,6 +267,41 @@ func TestRecheckReachesMaster(t *testing.T) {
 	waitFor(t, "the master to learn of QSV", func() bool {
 		return slices.Contains(c.worker("render1").Caps.Encoders, "hevc_qsv")
 	})
+}
+
+// A worker that says hello again without restarting, here because its
+// encoders changed, stays drained and keeps its unsaved cost. Only a
+// restart ends those.
+func TestHelloWithoutRestart(t *testing.T) {
+	c := newTestCluster(t)
+	var ran atomic.Int32
+	var fixed atomic.Bool
+	stop := c.startWorker("render1", fakeFFmpeg(&ran), 20*time.Millisecond, withCaps(api.Caps{Encoders: []string{"libx264"}}), func(w *worker.Worker) {
+		w.RecheckEvery = 20 * time.Millisecond
+		w.Recheck = func(ctx context.Context) ([]string, []api.Device, error) {
+			if fixed.Load() {
+				return []string{"hevc_qsv", "libx264"}, []api.Device{{Kind: "qsv", Sessions: 2}}, nil
+			}
+			return []string{"libx264"}, nil, nil
+		}
+	})
+	c.control(t, "render1", "cost", api.CostRequest{Cost: 3})
+	if w := c.control(t, "render1", "drain", nil); w.State != api.WorkerDrained {
+		t.Fatalf("after drain, state = %q, want %q", w.State, api.WorkerDrained)
+	}
+	fixed.Store(true)
+	waitFor(t, "the master to learn of QSV", func() bool {
+		return slices.Contains(c.worker("render1").Caps.Encoders, "hevc_qsv")
+	})
+	if w := c.worker("render1"); w.State != api.WorkerDrained || w.Cost != 3 {
+		t.Errorf("after another hello, state = %q and cost = %g, want %q and 3", w.State, w.Cost, api.WorkerDrained)
+	}
+
+	stop()
+	c.startWorker("render1", fakeFFmpeg(&ran), 20*time.Millisecond)
+	if w := c.worker("render1"); w.State != api.WorkerReady || w.Cost != 1 {
+		t.Errorf("after a restart, state = %q and cost = %g, want %q and 1", w.State, w.Cost, api.WorkerReady)
+	}
 }
 
 // A worker offers a root only while its directory has something in it,

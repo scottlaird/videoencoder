@@ -78,7 +78,8 @@ type Master struct {
 
 type workerState struct {
 	api.Worker
-	polling int // lease requests outstanding
+	instance string // from its last hello; see api.Hello
+	polling  int    // lease requests outstanding
 	// pending is the open lease request, if any, updated as the
 	// worker's tasks end and free what they used.
 	pending *api.LeaseRequest
@@ -183,18 +184,24 @@ func (m *Master) hello(w http.ResponseWriter, r *http.Request, id pki.Identity) 
 		wk = &workerState{Worker: api.Worker{Name: id.Name, State: "ready"}}
 		m.workers[id.Name] = wk
 	}
-	wk.Version, wk.Facts, wk.Cost, wk.Roots, wk.Caps = h.Version, h.Facts, h.Cost, orEmpty(h.Roots), h.Caps
-	if wk.Cost <= 0 {
-		wk.Cost = 1
-	}
-	// A cost set without --save lasts until now; a drain ends when the
-	// worker comes back, as after the reboot it was drained for.
+	wk.Version, wk.Facts, wk.Roots, wk.Caps = h.Version, h.Facts, orEmpty(h.Roots), h.Caps
 	saved := m.settings[id.Name]
-	if saved.Cost > 0 {
-		wk.Cost = saved.Cost
+	// A cost set without --save, and a drain, last until the worker
+	// restarts, as in the reboot it was drained for. It also says hello
+	// without restarting: when it lost the master for a moment, or when
+	// its encoders, devices or roots change.
+	if h.Instance == "" || h.Instance != wk.instance {
+		wk.Cost = h.Cost
+		if wk.Cost <= 0 {
+			wk.Cost = 1
+		}
+		if saved.Cost > 0 {
+			wk.Cost = saved.Cost
+		}
+		wk.draining = false
 	}
+	wk.instance = h.Instance
 	wk.paused = saved.Paused
-	wk.draining = false
 	wk.quarantined = nil
 	wk.Since, wk.LastSeen = now, now
 	reply := api.HelloReply{Adopt: []string{}, Kill: []string{}, Heartbeat: int(api.HeartbeatEvery / time.Second)}

@@ -7,6 +7,7 @@ package worker
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -67,6 +68,8 @@ type Worker struct {
 	Recheck      func(ctx context.Context) ([]string, []api.Device, error)
 	RecheckEvery time.Duration
 
+	instance string // random, made by Run; see api.Hello
+
 	mu      sync.Mutex
 	held    map[string]*held // leases running, or reporting their result
 	offered *[]string        // the roots last offered in a hello; nil before one
@@ -99,6 +102,7 @@ func (w *Worker) Run(ctx context.Context) error {
 	if w.Backoff.Min == 0 {
 		w.Backoff = api.Backoff{Min: time.Second, Max: 30 * time.Second}
 	}
+	w.instance = rand.Text()
 	w.mu.Lock()
 	w.held = map[string]*held{}
 	w.rehello = make(chan struct{}, 1)
@@ -151,7 +155,7 @@ func (w *Worker) session(ctx context.Context) error {
 	default:
 	}
 	var reply api.HelloReply
-	hello := api.Hello{Version: w.Version, Facts: w.Facts, Leases: w.heldLeases(), Cost: w.Cost, Roots: w.roots(), Caps: w.caps()}
+	hello := api.Hello{Instance: w.instance, Version: w.Version, Facts: w.Facts, Leases: w.heldLeases(), Cost: w.Cost, Roots: w.roots(), Caps: w.caps()}
 	if _, err := w.Client.Do(ctx, http.MethodPost, api.PathHello, hello, &reply); err != nil {
 		return err
 	}
