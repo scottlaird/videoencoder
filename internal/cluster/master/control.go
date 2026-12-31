@@ -140,7 +140,7 @@ func (m *Master) setSettingsLocked(name string, s workerSettings) {
 }
 
 // setCost changes a worker's cost for work not yet leased, until it
-// says hello again, or for good with save.
+// restarts, or for good with save.
 func (m *Master) setCost(w http.ResponseWriter, r *http.Request, id pki.Identity) *api.Error {
 	var req api.CostRequest
 	if e := decode(r, &req); e != nil {

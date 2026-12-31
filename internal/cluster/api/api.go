@@ -41,8 +41,8 @@ const (
 // CostRequest changes a worker's cost, at PathWorkers/{name}/cost.
 type CostRequest struct {
 	Cost float64 `json:"cost"`
-	// Save keeps it after the worker next says hello, and across
-	// master restarts.
+	// Save keeps it after the worker next restarts, and across master
+	// restarts.
 	Save bool `json:"save"`
 }
 
@@ -79,8 +79,12 @@ func Retryable(err error) bool {
 
 // Hello is what a worker sends on every (re)connect.
 type Hello struct {
-	Version string            `json:"version"` // of videoencoder
-	Facts   map[string]string `json:"facts"`   // os, arch, cpus, memory_gb, ffmpeg
+	// Instance is random, and different each time the worker starts, so
+	// the master can tell a restart from another hello by the same
+	// process. Without one, every hello counts as a restart.
+	Instance string            `json:"instance,omitempty"`
+	Version  string            `json:"version"` // of videoencoder
+	Facts    map[string]string `json:"facts"`   // os, arch, cpus, memory_gb, ffmpeg
 	// Leases are the leases it is still running, or reporting the
 	// result of, so a restarted master can adopt them.
 	Leases []HeldLease `json:"leases"`
