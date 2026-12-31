@@ -1210,14 +1210,16 @@ A worker runs several tasks at once, within a budget: by default its
 CPU threads and 80% of its memory, and for each hardware device, a
 number of sessions. The master estimates what each task needs from its
 ffmpeg command: the threads and memory each output's encoder takes at
-its height, and a session per hardware-encoded output. A task bigger
-than a worker's whole budget still runs on it when it's idle, so
-nothing waits forever, but not one that needs more memory than the
-worker's budget while another worker's budget would hold it: that one
-waits for the bigger worker. Too many threads only slows a task; too
-little memory gets it killed. So a busy worker may also go past its
-threads by half the budget, counting a task as no more than the whole
-budget, while memory and device sessions must fit. In `worker.yaml`:
+its height, threads for decoding, and a session per hardware-encoded
+output. Decoding a big source for a fast encoder, such as 4K for x264
+at 1080p, can take more threads than the encoding. A task bigger than a
+worker's whole budget still runs on it when it's idle, so nothing waits
+forever, but not one that needs more memory than the worker's budget
+while another worker's budget would hold it: that one waits for the
+bigger worker. Too many threads only slows a task; too little memory
+gets it killed. So a busy worker may also go past its threads by half
+the budget, counting a task as no more than the whole budget, while
+memory and device sessions must fit. In `worker.yaml`:
 
 ```yaml
 threads: 24          # leave some CPU for the host

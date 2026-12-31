@@ -194,9 +194,9 @@ func splitItems(s Stage, src source, mem func(string, int) float64) []splitItem 
 		w := Work{}
 		outputWork(w, o, src)
 		secs := total(w)
-		n := needsOf(append(slices.Clone(opts), "out"), func(a string) bool { return a == "out" }, mem)
+		n := needsOf(append(slices.Clone(opts), "out"), func(a string) bool { return a == "out" }, source{}, mem)
 		// Take decoding back out: a batch pays for it once.
-		n.Resources.Threads -= 2
+		n.Resources.Threads -= minDecodeThreads
 		n.Resources.MemoryGB -= 1
 		if kind := api.DeviceKind(o.video); kind != "" {
 			if j, ok := byKind[kind]; ok {
